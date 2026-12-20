@@ -101,10 +101,14 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
-  getAdminAppointments: (status = 'all', clinicId = 'all') =>
-    fetchJson<{ appointments: AdminAppointment[]; counts: AppointmentCounts }>(
-      `/api/admin/appointments?status=${encodeURIComponent(status)}&clinicId=${encodeURIComponent(clinicId)}`,
-    ),
+  getAdminAppointments: (status = 'all', clinicId = 'all', date = '', month = '') => {
+    const params = new URLSearchParams({ status, clinicId });
+    if (date) params.set('date', date);
+    else if (month) params.set('month', month);
+    return fetchJson<{ appointments: AdminAppointment[]; counts: AppointmentCounts }>(
+      `/api/admin/appointments?${params.toString()}`,
+    );
+  },
   updateAppointmentStatus: (id: string, status: AppointmentStatus) =>
     fetchJson<{ ok: boolean }>(`/api/admin/appointments/${encodeURIComponent(id)}`, {
       method: 'PATCH',

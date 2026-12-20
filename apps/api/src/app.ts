@@ -477,20 +477,37 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
   app.get('/api/admin/appointments', async (c) => {
     const statusFilter = c.req.query('status');
     const clinicFilter = c.req.query('clinicId');
+    const dateFilter = c.req.query('date');
+    const monthFilter = c.req.query('month');
 
-    const conditions: string[] = [];
-    const args: string[] = [];
+    const listConditions: string[] = [];
+    const listArgs: string[] = [];
+    const scopeConditions: string[] = [];
+    const scopeArgs: string[] = [];
 
-    if (statusFilter && statusFilter !== 'all') {
-      conditions.push('a.status = ?');
-      args.push(statusFilter);
-    }
     if (clinicFilter && clinicFilter !== 'all') {
-      conditions.push('a.clinic_id = ?');
-      args.push(clinicFilter);
+      listConditions.push('a.clinic_id = ?');
+      listArgs.push(clinicFilter);
+      scopeConditions.push('clinic_id = ?');
+      scopeArgs.push(clinicFilter);
+    }
+    if (dateFilter && DATE_RE.test(dateFilter)) {
+      listConditions.push('a.appointment_date = ?');
+      listArgs.push(dateFilter);
+      scopeConditions.push('appointment_date = ?');
+      scopeArgs.push(dateFilter);
+    } else if (monthFilter && MONTH_RE.test(monthFilter)) {
+      listConditions.push('a.appointment_date LIKE ?');
+      listArgs.push(`${monthFilter}-%`);
+      scopeConditions.push('appointment_date LIKE ?');
+      scopeArgs.push(`${monthFilter}-%`);
+    }
+    if (statusFilter && statusFilter !== 'all') {
+      listConditions.push('a.status = ?');
+      listArgs.push(statusFilter);
     }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const where = listConditions.length > 0 ? `WHERE ${listConditions.join(' AND ')}` : '';
     const listRes = await db.execute({
       sql: `SELECT a.id, a.reference_code, a.clinic_id, c.name AS clinic_name, a.service_id,
                    s.name AS service_name, s.price_php, s.deposit_php,
@@ -502,10 +519,11 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
             JOIN services s ON s.id = a.service_id
             ${where}
             ORDER BY a.appointment_date ASC, a.start_time ASC`,
-      args,
+      args: listArgs,
     });
 
     const today = new Date().toISOString().slice(0, 10);
+    const scopeWhere = scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
     const countRes = await db.execute({
       sql: `SELECT
               COUNT(*) AS total,
@@ -514,8 +532,9 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
               SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
               SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected,
               SUM(CASE WHEN appointment_date = ? AND status IN ('pending', 'confirmed') THEN 1 ELSE 0 END) AS today
-            FROM appointments`,
-      args: [today],
+            FROM appointments
+            ${scopeWhere}`,
+      args: [today, ...scopeArgs],
     });
     const counts = countRes.rows[0];
 

@@ -23,8 +23,12 @@ export function AppointmentsPanel({
   clinics,
   statusFilter,
   clinicFilter,
+  dateFilter,
+  monthFilter,
   onStatusFilter,
   onClinicFilter,
+  onDateFilter,
+  onMonthFilter,
   onUpdateStatus,
 }: {
   appointments: AdminAppointment[];
@@ -32,8 +36,12 @@ export function AppointmentsPanel({
   clinics: Clinic[];
   statusFilter: string;
   clinicFilter: string;
+  dateFilter: string;
+  monthFilter: string;
   onStatusFilter: (val: string) => void;
   onClinicFilter: (val: string) => void;
+  onDateFilter: (val: string) => void;
+  onMonthFilter: (val: string) => void;
   onUpdateStatus: (id: string, status: AppointmentStatus) => Promise<void>;
 }) {
   const [viewingProof, setViewingProof] = useState<AdminAppointment | null>(null);
@@ -152,6 +160,49 @@ export function AppointmentsPanel({
             ))}
           </select>
         </div>
+      </div>
+
+      {/* Date / Month Filter Bar */}
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#e6def2] bg-white p-3 shadow-xs">
+        <div className="flex min-w-[140px] flex-1 items-center gap-2">
+          <label htmlFor="admin-date-filter" className="shrink-0 text-[11px] font-semibold text-[#5b5267]">
+            Date
+          </label>
+          <input
+            id="admin-date-filter"
+            type="date"
+            value={dateFilter}
+            onChange={(e) => onDateFilter(e.target.value)}
+            className="min-h-[38px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+          />
+        </div>
+
+        <div className="flex min-w-[140px] flex-1 items-center gap-2">
+          <label htmlFor="admin-month-filter" className="shrink-0 text-[11px] font-semibold text-[#5b5267]">
+            Month
+          </label>
+          <input
+            id="admin-month-filter"
+            type="month"
+            value={monthFilter}
+            onChange={(e) => onMonthFilter(e.target.value)}
+            className="min-h-[38px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+          />
+        </div>
+
+        {(dateFilter || monthFilter) && (
+          <button
+            type="button"
+            onClick={() => {
+              onDateFilter('');
+              onMonthFilter('');
+            }}
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-full bg-[#f1ebf8] px-3.5 text-[11px] font-bold text-[#6b3fa0] hover:bg-[#e7dcf5]"
+          >
+            <X className="h-3.5 w-3.5" />
+            Clear Date
+          </button>
+        )}
       </div>
 
       {/* Responsive List (cards on mobile & desktop for clean thumb-friendly actions) */}

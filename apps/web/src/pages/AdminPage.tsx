@@ -47,6 +47,8 @@ export function AdminPage() {
   const [services, setServices] = useState<Service[]>([]);
   const [statusFilter, setStatusFilter] = useState('all');
   const [clinicFilter, setClinicFilter] = useState('all');
+  const [dateFilter, setDateFilter] = useState('');
+  const [monthFilter, setMonthFilter] = useState('');
 
   useEffect(() => {
     api
@@ -66,10 +68,10 @@ export function AdminPage() {
   }, []);
 
   const refreshAppointments = useCallback(async () => {
-    const res = await api.getAdminAppointments(statusFilter, clinicFilter);
+    const res = await api.getAdminAppointments(statusFilter, clinicFilter, dateFilter, monthFilter);
     setAppointments(res.appointments);
     setCounts(res.counts);
-  }, [statusFilter, clinicFilter]);
+  }, [statusFilter, clinicFilter, dateFilter, monthFilter]);
 
   useEffect(() => {
     if (authState !== 'authed') return;
@@ -179,8 +181,18 @@ export function AdminPage() {
             clinics={clinics}
             statusFilter={statusFilter}
             clinicFilter={clinicFilter}
+            dateFilter={dateFilter}
+            monthFilter={monthFilter}
             onStatusFilter={setStatusFilter}
             onClinicFilter={setClinicFilter}
+            onDateFilter={(val) => {
+              setDateFilter(val);
+              if (val) setMonthFilter('');
+            }}
+            onMonthFilter={(val) => {
+              setMonthFilter(val);
+              if (val) setDateFilter('');
+            }}
             onUpdateStatus={handleUpdateStatus}
           />
         )}
