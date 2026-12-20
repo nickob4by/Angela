@@ -19,6 +19,7 @@ describe('database schema & cross-clinic slot lock', () => {
     const names = tables.rows.map((r) => String(r.name));
     expect(names).toEqual([
       'admin_sessions',
+      'app_blobs',
       'app_settings',
       'appointments',
       'availability_rules',
