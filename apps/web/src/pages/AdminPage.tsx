@@ -94,8 +94,8 @@ export function AdminPage() {
 
   if (authState === 'checking') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#111015] text-white">
-        <Loader2 className="h-6 w-6 animate-spin text-[#b490e6]" />
+      <div className="flex min-h-screen items-center justify-center bg-[#faf7fc] text-[#1c1824]">
+        <Loader2 className="h-6 w-6 animate-spin text-[#6b3fa0]" />
       </div>
     );
   }
