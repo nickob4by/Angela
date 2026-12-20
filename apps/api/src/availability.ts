@@ -170,24 +170,107 @@ export async function getMonthAvailability(
   db: Client,
   clinicId: string,
   monthStr: string,
+  now: Date = new Date(),
 ): Promise<DaySummary[]> {
   const [year, month] = monthStr.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const summaries: DaySummary[] = [];
+  const monthPrefix = `${year}-${String(month).padStart(2, '0')}-%`;
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
+  // Only 3 DB queries total for the entire month (stays well within Cloudflare Worker subrequest limits)
+  const [rulesRes, blockedRes, apptsRes] = await Promise.all([
+    db.execute({
+      sql: `SELECT day_of_week, start_time, end_time, slot_interval_minutes, is_open
+            FROM availability_rules
+            WHERE clinic_id = ?`,
+      args: [clinicId],
+    }),
+    db.execute({
+      sql: `SELECT date, start_time, end_time
+            FROM blocked_dates
+            WHERE date LIKE ? AND (clinic_id = ? OR clinic_id IS NULL)`,
+      args: [monthPrefix, clinicId],
+    }),
+    db.execute({
+      sql: `SELECT a.appointment_date, a.start_time, COALESCE(s.duration_minutes, 60) AS duration_minutes
+            FROM appointments a
+            LEFT JOIN services s ON s.id = a.service_id
+            WHERE a.appointment_date LIKE ? AND a.status IN ('pending', 'confirmed')`,
+      args: [monthPrefix],
+    }),
+  ]);
+
+  const rulesByDow = new Map<
+    number,
+    { startTime: string; endTime: string; intervalMin: number; isOpen: boolean }
+  >();
+  for (const r of rulesRes.rows) {
+    rulesByDow.set(Number(r.day_of_week), {
+      startTime: String(r.start_time),
+      endTime: String(r.end_time),
+      intervalMin: Number(r.slot_interval_minutes),
+      isOpen: Number(r.is_open) === 1,
+    });
+  }
+
+  const blocksByDate = new Map<string, Array<{ start: string | null; end: string | null }>>();
+  for (const b of blockedRes.rows) {
+    const dt = String(b.date);
+    const list = blocksByDate.get(dt) ?? [];
+    list.push({
+      start: b.start_time ? String(b.start_time) : null,
+      end: b.end_time ? String(b.end_time) : null,
+    });
+    blocksByDate.set(dt, list);
+  }
+
+  const apptsByDate = new Map<string, Array<{ start: number; end: number }>>();
+  for (const a of apptsRes.rows) {
+    const dt = String(a.appointment_date);
+    const start = timeToMinutes(String(a.start_time));
+    const end = start + Number(a.duration_minutes);
+    const list = apptsByDate.get(dt) ?? [];
+    list.push({ start, end });
+    apptsByDate.set(dt, list);
+  }
+
+  const summaries: DaySummary[] = [];
   for (let d = 1; d <= daysInMonth; d++) {
     const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    const slots = await getSlotsForDate(db, clinicId, dateStr);
-    if (slots.length === 0) {
+    const dow = dayOfWeekFromDate(dateStr);
+    const rule = rulesByDow.get(dow);
+
+    if (!rule || !rule.isOpen) {
       summaries.push({ date: dateStr, status: 'closed', openCount: 0 });
-    } else {
-      const openCount = slots.filter((s) => s.status === 'open').length;
-      summaries.push({
-        date: dateStr,
-        status: openCount > 0 ? 'open' : 'full',
-        openCount,
-      });
+      continue;
     }
+
+    const slotTimes = generateSlotTimes(rule.startTime, rule.endTime, rule.intervalMin);
+    const dayBlocks = blocksByDate.get(dateStr) ?? [];
+    const dayAppts = apptsByDate.get(dateStr) ?? [];
+    const isToday = dateStr === todayStr;
+
+    let openCount = 0;
+    for (const time of slotTimes) {
+      const slotStart = timeToMinutes(time);
+      if (isToday && slotStart <= nowMinutes) continue;
+      const slotEnd = slotStart + rule.intervalMin;
+      const hasAppt = dayAppts.some((r) => rangesOverlap(slotStart, slotEnd, r.start, r.end));
+      if (hasAppt) continue;
+      const isBlocked = dayBlocks.some((b) =>
+        !b.start || !b.end
+          ? true
+          : rangesOverlap(slotStart, slotEnd, timeToMinutes(b.start), timeToMinutes(b.end)),
+      );
+      if (!isBlocked) openCount++;
+    }
+
+    summaries.push({
+      date: dateStr,
+      status: openCount > 0 ? 'open' : 'full',
+      openCount,
+    });
   }
 
   return summaries;
