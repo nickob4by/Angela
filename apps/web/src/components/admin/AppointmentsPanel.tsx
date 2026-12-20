@@ -163,9 +163,9 @@ export function AppointmentsPanel({
       </div>
 
       {/* Date / Month Filter Bar */}
-      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#e6def2] bg-white p-3 shadow-xs">
-        <div className="flex min-w-[140px] flex-1 items-center gap-2">
-          <label htmlFor="admin-date-filter" className="shrink-0 text-[11px] font-semibold text-[#5b5267]">
+      <div className="grid grid-cols-1 gap-2.5 overflow-hidden rounded-2xl border border-[#e6def2] bg-white p-3 shadow-xs sm:grid-cols-[1fr_1fr_auto] sm:items-center">
+        <div className="flex min-w-0 items-center gap-2">
+          <label htmlFor="admin-date-filter" className="w-12 shrink-0 text-[11px] font-semibold text-[#5b5267]">
             Date
           </label>
           <input
@@ -173,12 +173,12 @@ export function AppointmentsPanel({
             type="date"
             value={dateFilter}
             onChange={(e) => onDateFilter(e.target.value)}
-            className="min-h-[38px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+            className="min-h-[40px] w-full min-w-0 flex-1 rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
           />
         </div>
 
-        <div className="flex min-w-[140px] flex-1 items-center gap-2">
-          <label htmlFor="admin-month-filter" className="shrink-0 text-[11px] font-semibold text-[#5b5267]">
+        <div className="flex min-w-0 items-center gap-2">
+          <label htmlFor="admin-month-filter" className="w-12 shrink-0 text-[11px] font-semibold text-[#5b5267]">
             Month
           </label>
           <input
@@ -186,7 +186,7 @@ export function AppointmentsPanel({
             type="month"
             value={monthFilter}
             onChange={(e) => onMonthFilter(e.target.value)}
-            className="min-h-[38px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+            className="min-h-[40px] w-full min-w-0 flex-1 rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
           />
         </div>
 
@@ -197,7 +197,7 @@ export function AppointmentsPanel({
               onDateFilter('');
               onMonthFilter('');
             }}
-            className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-full bg-[#f1ebf8] px-3.5 text-[11px] font-bold text-[#6b3fa0] hover:bg-[#e7dcf5]"
+            className="inline-flex min-h-[38px] w-full shrink-0 items-center justify-center gap-1 rounded-full bg-[#f1ebf8] px-3.5 text-[11px] font-bold text-[#6b3fa0] hover:bg-[#e7dcf5] sm:w-auto"
           >
             <X className="h-3.5 w-3.5" />
             Clear Date
