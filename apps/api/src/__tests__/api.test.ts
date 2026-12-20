@@ -1,0 +1,271 @@
+import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../app.js';
+import { createDb } from '../db.js';
+import { initSchema } from '../schema.js';
+import { seedDefaults } from '../seed.js';
+import { createLocalProofStorage } from '../storage.js';
+
+async function setup() {
+  const dir = await mkdtemp(join(tmpdir(), 'ella-api-'));
+  const db = createDb(':memory:');
+  await initSchema(db);
+  await seedDefaults(db);
+  const storage = createLocalProofStorage(dir);
+  const app = createApp({ db, storage, adminPassword: 'secret-password' });
+  return { app, db, dir };
+}
+
+function makeBookingForm(overrides: Record<string, string | File> = {}): FormData {
+  const form = new FormData();
+  const defaults: Record<string, string | File> = {
+    clinicId: 'clinic-downtown',
+    serviceId: 'srv-cleaning',
+    patientName: 'Maria Cruz',
+    patientEmail: 'maria@example.com',
+    patientPhone: '09171234567',
+    appointmentDate: '2026-12-21', // Monday (Downtown is open Mon/Wed/Fri)
+    startTime: '10:00',
+    paymentReference: 'GCASH-123456',
+    paymentProof: new File([new Uint8Array([137, 80, 78, 71])], 'receipt.png', { type: 'image/png' }),
+  };
+  for (const [k, v] of Object.entries({ ...defaults, ...overrides })) {
+    form.append(k, v);
+  }
+  return form;
+}
+
+describe('Dental Appointment API', () => {
+  it('returns seeded clinics & services', async () => {
+    const { app, dir } = await setup();
+    try {
+      const clinicsRes = await app.request('/api/clinics');
+      expect(clinicsRes.status).toBe(200);
+      const clinicsData = await clinicsRes.json();
+      expect(clinicsData.clinics.length).toBe(2);
+
+      const servicesRes = await app.request('/api/services');
+      expect(servicesRes.status).toBe(200);
+      const servicesData = await servicesRes.json();
+      expect(servicesData.services.length).toBeGreaterThanOrEqual(5);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('locks slot as pending on upload, blocks double-booking across clinics, and frees slot on reject', async () => {
+    const { app, dir } = await setup();
+    try {
+      // Book Monday 10:00 at Downtown
+      const bookRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm(),
+      });
+      expect(bookRes.status).toBe(201);
+      const bookData = await bookRes.json();
+      expect(bookData.appointment.status).toBe('pending');
+      expect(bookData.appointment.referenceCode).toMatch(/^ED-/);
+
+      // Public booking lookup returns status without exposing private contact info
+      const lookupRes = await app.request(`/api/appointments/lookup?ref=${bookData.appointment.referenceCode}`);
+      expect(lookupRes.status).toBe(200);
+      const lookupData = await lookupRes.json();
+      expect(lookupData.appointment.status).toBe('pending');
+      expect(lookupData.appointment.patientEmail).toBeUndefined();
+      expect(lookupData.appointment.paymentProofKey).toBeUndefined();
+
+      // Slot shows pending immediately
+      const availRes = await app.request('/api/availability?clinicId=clinic-downtown&date=2026-12-21');
+      const availData = await availRes.json();
+      const slot10 = availData.slots.find((s: { time: string }) => s.time === '10:00');
+      expect(slot10.status).toBe('pending');
+
+      // Duplicate booking gets 409 Conflict
+      const dupRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({ patientName: 'Other Patient' }),
+      });
+      expect(dupRes.status).toBe(409);
+
+      // Admin login required
+      const unauthRes = await app.request('/api/admin/appointments');
+      expect(unauthRes.status).toBe(401);
+
+      const loginRes = await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      expect(loginRes.status).toBe(200);
+      const { token } = await loginRes.json();
+
+      // Admin fetches list and views proof image
+      const listRes = await app.request('/api/admin/appointments', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(listRes.status).toBe(200);
+      const listData = await listRes.json();
+      expect(listData.counts.pending).toBe(1);
+
+      const proofKey = listData.appointments[0].paymentProofKey;
+      const proofRes = await app.request(`/api/admin/proofs/${proofKey}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(proofRes.status).toBe(200);
+      expect(proofRes.headers.get('content-type')).toBe('image/png');
+
+      // Rejecting frees the slot
+      const rejectRes = await app.request(`/api/admin/appointments/${listData.appointments[0].id}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ status: 'rejected' }),
+      });
+      expect(rejectRes.status).toBe(200);
+
+      const reAvailRes = await app.request('/api/availability?clinicId=clinic-downtown&date=2026-12-21');
+      const reAvailData = await reAvailRes.json();
+      expect(reAvailData.slots.find((s: { time: string }) => s.time === '10:00').status).toBe('open');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects malformed or non-image proof uploads and path traversal', async () => {
+    const { app, dir } = await setup();
+    try {
+      const badFile = new File(['<svg></svg>'], 'bad.svg', { type: 'image/svg+xml' });
+      const res = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({ paymentProof: badFile }),
+      });
+      expect(res.status).toBe(400);
+
+      const loginRes = await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      const { token } = await loginRes.json();
+
+      const travRes = await app.request('/api/admin/proofs/..%2F..%2Fetc%2Fpasswd', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect([400, 404]).toContain(travRes.status);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports admin creating a new clinic with default weekly schedule', async () => {
+    const { app, dir } = await setup();
+    try {
+      const loginRes = await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      const { token } = await loginRes.json();
+
+      const createRes = await app.request('/api/admin/clinics', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: 'South Hub Dental',
+          address: 'Toril Center, Davao City',
+          phone: '09175556666',
+          paymentInstructions: 'GCash: 09175556666',
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = await createRes.json();
+
+      const rulesRes = await app.request(`/api/admin/availability-rules?clinicId=${created.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const rulesData = await rulesRes.json();
+      expect(rulesData.rules.length).toBe(7);
+
+      // Admin can change PIN/password persistently in app_settings
+      const changeRes = await app.request('/api/admin/password', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ currentPassword: 'secret-password', newPassword: '4321' }),
+      });
+      expect(changeRes.status).toBe(200);
+
+      const oldLogin = await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      expect(oldLogin.status).toBe(401);
+
+      const newLogin = await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: '4321' }),
+      });
+      expect(newLogin.status).toBe(200);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('prevents overlapping bookings across 15m intervals using actual service duration', async () => {
+    const { app, db, dir } = await setup();
+    try {
+      // Switch Downtown Monday to 15-minute intervals (09:00-12:00)
+      await db.execute({
+        sql: `UPDATE availability_rules SET start_time = '09:00', end_time = '12:00', slot_interval_minutes = 15, is_open = 1
+              WHERE clinic_id = 'clinic-downtown' AND day_of_week = 1`,
+        args: [],
+      });
+      // Add a 15-minute quick check service
+      await db.execute({
+        sql: `INSERT INTO services (id, name, description, duration_minutes, price_php, deposit_php, is_active, sort_order)
+              VALUES ('srv-quick', 'Quick Check', 'Fast check', 15, 300, 100, 1, 9)`,
+        args: [],
+      });
+
+      // Book a 60-minute Cleaning at 10:00 (should block 10:00-11:00)
+      const res1 = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({ serviceId: 'srv-cleaning', startTime: '10:00' }),
+      });
+      expect(res1.status).toBe(201);
+
+      // 15-minute check at 10:30 overlaps -> 409 Conflict
+      const overlapRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({ serviceId: 'srv-quick', startTime: '10:30' }),
+      });
+      expect(overlapRes.status).toBe(409);
+
+      // Availability for 15-min service shows 09:45 open, 10:00-10:45 pending, 11:00 open
+      const availRes = await app.request(
+        '/api/availability?clinicId=clinic-downtown&date=2026-12-21&serviceId=srv-quick',
+      );
+      const { slots } = await availRes.json();
+      const statusOf = (t: string) => slots.find((s: { time: string }) => s.time === t)?.status;
+      expect(statusOf('09:45')).toBe('open');
+      expect(statusOf('10:00')).toBe('pending');
+      expect(statusOf('10:15')).toBe('pending');
+      expect(statusOf('10:30')).toBe('pending');
+      expect(statusOf('10:45')).toBe('pending');
+      expect(statusOf('11:00')).toBe('open');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

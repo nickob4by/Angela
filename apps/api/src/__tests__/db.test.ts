@@ -1,0 +1,105 @@
+import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createDb } from '../db.js';
+import { initSchema } from '../schema.js';
+import { seedDefaults } from '../seed.js';
+import { createLocalProofStorage, isSafeProofKey } from '../storage.js';
+
+describe('database schema & cross-clinic slot lock', () => {
+  it('creates all 6 tables and seeds multi-clinic defaults', async () => {
+    const db = createDb(':memory:');
+    await initSchema(db);
+    await seedDefaults(db);
+
+    const tables = await db.execute(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
+    );
+    const names = tables.rows.map((r) => String(r.name));
+    expect(names).toEqual([
+      'admin_sessions',
+      'app_settings',
+      'appointments',
+      'availability_rules',
+      'blocked_dates',
+      'clinics',
+      'services',
+    ]);
+
+    const clinics = await db.execute('SELECT id FROM clinics');
+    expect(clinics.rows.length).toBe(2);
+  });
+
+  it('prevents double-booking the same date+time even across different clinics', async () => {
+    const db = createDb(':memory:');
+    await initSchema(db);
+    await seedDefaults(db);
+
+    await db.execute({
+      sql: `INSERT INTO appointments (
+              id, reference_code, clinic_id, service_id, patient_name, patient_email, patient_phone,
+              appointment_date, start_time, status, payment_proof_key
+            ) VALUES ('a1', 'REF-1', 'clinic-downtown', 'srv-cleaning', 'Ana', 'ana@example.com', '09171112222',
+              '2026-12-22', '10:00', 'pending', '11111111-1111-4111-8111-111111111111.jpg')`,
+      args: [],
+    });
+
+    await expect(
+      db.execute({
+        sql: `INSERT INTO appointments (
+                id, reference_code, clinic_id, service_id, patient_name, patient_email, patient_phone,
+                appointment_date, start_time, status, payment_proof_key
+              ) VALUES ('a2', 'REF-2', 'clinic-north', 'srv-consult', 'Ben', 'ben@example.com', '09173334444',
+                '2026-12-22', '10:00', 'pending', '22222222-2222-4222-8222-222222222222.jpg')`,
+        args: [],
+      }),
+    ).rejects.toThrow();
+
+    // Rejecting the first appointment frees the slot for reuse
+    await db.execute({
+      sql: `UPDATE appointments SET status = 'rejected' WHERE id = 'a1'`,
+      args: [],
+    });
+
+    await expect(
+      db.execute({
+        sql: `INSERT INTO appointments (
+                id, reference_code, clinic_id, service_id, patient_name, patient_email, patient_phone,
+                appointment_date, start_time, status, payment_proof_key
+              ) VALUES ('a2', 'REF-2', 'clinic-north', 'srv-consult', 'Ben', 'ben@example.com', '09173334444',
+                '2026-12-22', '10:00', 'pending', '22222222-2222-4222-8222-222222222222.jpg')`,
+        args: [],
+      }),
+    ).resolves.toBeDefined();
+  });
+});
+
+describe('proof storage adapter', () => {
+  it('validates safe proof keys against path traversal', () => {
+    expect(isSafeProofKey('550e8400-e29b-41d4-a716-446655440000.jpg')).toBe(true);
+    expect(isSafeProofKey('abc_123.png')).toBe(true);
+    expect(isSafeProofKey('../secret.png')).toBe(false);
+    expect(isSafeProofKey('nested/image.jpg')).toBe(false);
+    expect(isSafeProofKey('exploit.svg')).toBe(false);
+    expect(isSafeProofKey('')).toBe(false);
+  });
+
+  it('saves, reads, and deletes proof image bytes locally', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ella-proof-'));
+    try {
+      const storage = createLocalProofStorage(dir);
+      const bytes = new Uint8Array([137, 80, 78, 71]);
+      await storage.save('test-proof.png', bytes, 'image/png');
+
+      const loaded = await storage.get('test-proof.png');
+      expect(loaded?.contentType).toBe('image/png');
+      expect(Array.from(loaded?.data ?? [])).toEqual([137, 80, 78, 71]);
+
+      await storage.delete('test-proof.png');
+      expect(await storage.get('test-proof.png')).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

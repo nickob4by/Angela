@@ -1,0 +1,187 @@
+import type {
+  AdminAppointment,
+  AppointmentCounts,
+  AppointmentStatus,
+  AvailabilityRule,
+  BlockedDate,
+  BookingConfirmation,
+  Clinic,
+  DaySummary,
+  Service,
+  TimeSlot,
+} from '../types';
+
+const TOKEN_STORAGE_KEY = 'ella_admin_token';
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = getStoredToken();
+  const headers = new Headers(init?.headers);
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const res = await fetch(url, { ...init, headers, credentials: 'include' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error || `Request failed (${res.status})`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
+  return data as T;
+}
+
+export const api = {
+  getClinics: () => fetchJson<{ clinics: Clinic[] }>('/api/clinics'),
+  getServices: () => fetchJson<{ services: Service[] }>('/api/services'),
+  getAvailability: (clinicId: string, date: string, serviceId?: string) =>
+    fetchJson<{ clinicId: string; date: string; slots: TimeSlot[] }>(
+      `/api/availability?clinicId=${encodeURIComponent(clinicId)}&date=${encodeURIComponent(date)}${
+        serviceId ? `&serviceId=${encodeURIComponent(serviceId)}` : ''
+      }`,
+    ),
+  getMonthAvailability: (clinicId: string, month: string) =>
+    fetchJson<{ clinicId: string; month: string; days: DaySummary[] }>(
+      `/api/availability/month?clinicId=${encodeURIComponent(clinicId)}&month=${encodeURIComponent(month)}`,
+    ),
+  createAppointment: (form: FormData) =>
+    fetchJson<{ appointment: BookingConfirmation }>('/api/appointments', {
+      method: 'POST',
+      body: form,
+    }),
+  lookupAppointment: (ref: string) =>
+    fetchJson<{
+      appointment: {
+        referenceCode: string;
+        status: AppointmentStatus;
+        appointmentDate: string;
+        startTime: string;
+        clinicName: string;
+        clinicAddress: string;
+        serviceName: string;
+        depositPhp: number;
+      };
+    }>(`/api/appointments/lookup?ref=${encodeURIComponent(ref)}`),
+
+  // Admin
+  adminLogin: async (password: string) => {
+    const res = await fetchJson<{ token: string; expiresAt: string }>('/api/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    setStoredToken(res.token);
+    return res;
+  },
+  adminLogout: async () => {
+    await fetchJson<{ ok: boolean }>('/api/admin/logout', { method: 'POST' }).catch(() => {});
+    setStoredToken(null);
+  },
+  checkAdmin: () => fetchJson<{ authenticated: boolean }>('/api/admin/me'),
+  changeAdminPassword: (currentPassword: string, newPassword: string) =>
+    fetchJson<{ ok: boolean }>('/api/admin/password', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  getAdminAppointments: (status = 'all', clinicId = 'all') =>
+    fetchJson<{ appointments: AdminAppointment[]; counts: AppointmentCounts }>(
+      `/api/admin/appointments?status=${encodeURIComponent(status)}&clinicId=${encodeURIComponent(clinicId)}`,
+    ),
+  updateAppointmentStatus: (id: string, status: AppointmentStatus) =>
+    fetchJson<{ ok: boolean }>(`/api/admin/appointments/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    }),
+  getAdminClinics: () => fetchJson<{ clinics: Clinic[] }>('/api/admin/clinics'),
+  createClinic: (payload: Omit<Clinic, 'id' | 'rules'>) =>
+    fetchJson<Clinic>('/api/admin/clinics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateClinic: (id: string, payload: Omit<Clinic, 'id' | 'rules'>) =>
+    fetchJson<Clinic>(`/api/admin/clinics/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteClinic: (id: string) =>
+    fetchJson<{ ok: boolean }>(`/api/admin/clinics/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  uploadClinicQr: (id: string, file: File) => {
+    const form = new FormData();
+    form.append('qrImage', file);
+    return fetchJson<{ ok: boolean; qrCodeKey: string }>(
+      `/api/admin/clinics/${encodeURIComponent(id)}/qr`,
+      { method: 'POST', body: form },
+    );
+  },
+  deleteClinicQr: (id: string) =>
+    fetchJson<{ ok: boolean }>(`/api/admin/clinics/${encodeURIComponent(id)}/qr`, {
+      method: 'DELETE',
+    }),
+  getAdminServices: () => fetchJson<{ services: Service[] }>('/api/admin/services'),
+  createService: (payload: Omit<Service, 'id'>) =>
+    fetchJson<Service>('/api/admin/services', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateService: (id: string, payload: Omit<Service, 'id'>) =>
+    fetchJson<Service>(`/api/admin/services/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteService: (id: string) =>
+    fetchJson<{ ok: boolean }>(`/api/admin/services/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  getAvailabilityRules: (clinicId: string) =>
+    fetchJson<{ rules: AvailabilityRule[] }>(
+      `/api/admin/availability-rules?clinicId=${encodeURIComponent(clinicId)}`,
+    ),
+  saveAvailabilityRules: (clinicId: string, rules: AvailabilityRule[]) =>
+    fetchJson<{ ok: boolean }>('/api/admin/availability-rules', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clinicId, rules }),
+    }),
+  getBlockedDates: () => fetchJson<{ blockedDates: BlockedDate[] }>('/api/admin/blocked-dates'),
+  addBlockedDate: (payload: {
+    clinicId: string | null;
+    date: string;
+    reason: string;
+    startTime: string | null;
+    endTime: string | null;
+  }) =>
+    fetchJson<BlockedDate>('/api/admin/blocked-dates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteBlockedDate: (id: string) =>
+    fetchJson<{ ok: boolean }>(`/api/admin/blocked-dates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+};

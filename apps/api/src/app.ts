@@ -1,0 +1,888 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Client } from '@libsql/client';
+import { Hono } from 'hono';
+import { deleteCookie, setCookie } from 'hono/cookie';
+import { cors } from 'hono/cors';
+import { z } from 'zod';
+import {
+  ADMIN_SESSION_COOKIE,
+  createAdminSession,
+  deleteAdminSession,
+  extractSessionToken,
+  isValidAdminSession,
+  setAdminPassword,
+  verifyAdminPassword,
+} from './auth.js';
+import { getMonthAvailability, getSlotsForDate } from './availability.js';
+import { seedDefaultClinicRules } from './seed.js';
+import { isSafeProofKey, type ProofStorage } from './storage.js';
+
+export interface AppDeps {
+  db: Client;
+  storage: ProofStorage;
+  adminPassword: string;
+}
+
+const ALLOWED_IMAGE_TYPES: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
+
+const MAX_PROOF_BYTES = 5 * 1024 * 1024; // 5 MB
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_RE = /^\d{4}-\d{2}$/;
+const TIME_RE = /^\d{2}:\d{2}$/;
+
+const AppointmentFieldsSchema = z.object({
+  clinicId: z.string().min(1),
+  serviceId: z.string().min(1),
+  patientName: z.string().trim().min(2).max(120),
+  patientEmail: z.string().trim().email().max(180),
+  patientPhone: z.string().trim().min(7).max(40),
+  appointmentDate: z.string().regex(DATE_RE, 'Use YYYY-MM-DD format'),
+  startTime: z.string().regex(TIME_RE, 'Use HH:MM format'),
+  notes: z.string().trim().max(500).optional().default(''),
+  paymentReference: z.string().trim().max(120).optional().default(''),
+});
+
+const ClinicSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  address: z.string().trim().min(3).max(240),
+  phone: z.string().trim().max(40).optional().default(''),
+  mapUrl: z.string().trim().max(500).optional().default(''),
+  paymentInstructions: z.string().trim().max(500).optional().default(''),
+  isActive: z.boolean().optional().default(true),
+  sortOrder: z.number().int().optional().default(0),
+});
+
+const ServiceSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  description: z.string().trim().max(500).optional().default(''),
+  durationMinutes: z.number().int().min(15).max(240),
+  pricePhp: z.number().int().min(0).max(500000),
+  depositPhp: z.number().int().min(0).max(500000),
+  isActive: z.boolean().optional().default(true),
+  sortOrder: z.number().int().optional().default(0),
+});
+
+const AvailabilityRuleUpdateSchema = z.object({
+  clinicId: z.string().min(1),
+  rules: z.array(
+    z.object({
+      dayOfWeek: z.number().int().min(0).max(6),
+      startTime: z.string().regex(TIME_RE),
+      endTime: z.string().regex(TIME_RE),
+      slotIntervalMinutes: z.number().int().min(15).max(180),
+      isOpen: z.boolean(),
+    }),
+  ),
+});
+
+const BlockedDateSchema = z.object({
+  clinicId: z.string().min(1).nullable().optional().default(null),
+  date: z.string().regex(DATE_RE),
+  reason: z.string().trim().max(160).optional().default('Unavailable'),
+  startTime: z.string().regex(TIME_RE).nullable().optional().default(null),
+  endTime: z.string().regex(TIME_RE).nullable().optional().default(null),
+});
+
+const AppointmentStatusSchema = z.object({
+  status: z.enum(['pending', 'confirmed', 'completed', 'rejected', 'cancelled']),
+});
+
+function generateReferenceCode(): string {
+  return `ED-${randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
+  const app = new Hono();
+
+  app.use('/api/*', cors({ origin: (origin) => origin || '*', credentials: true }));
+
+  app.get('/api/health', (c) => c.json({ ok: true }));
+
+  // --- Public: Clinics (with weekly open-day summary) ---
+  app.get('/api/clinics', async (c) => {
+    const clinicsRes = await db.execute(
+      `SELECT id, name, address, phone, map_url, payment_instructions, qr_code_key, is_active, sort_order
+       FROM clinics
+       WHERE is_active = 1
+       ORDER BY sort_order ASC, name ASC`,
+    );
+    const rulesRes = await db.execute(
+      `SELECT clinic_id, day_of_week, start_time, end_time, slot_interval_minutes, is_open
+       FROM availability_rules
+       ORDER BY day_of_week ASC`,
+    );
+
+    const rulesByClinic = new Map<string, Array<{
+      dayOfWeek: number;
+      startTime: string;
+      endTime: string;
+      slotIntervalMinutes: number;
+      isOpen: boolean;
+    }>>();
+
+    for (const r of rulesRes.rows) {
+      const cid = String(r.clinic_id);
+      const list = rulesByClinic.get(cid) ?? [];
+      list.push({
+        dayOfWeek: Number(r.day_of_week),
+        startTime: String(r.start_time),
+        endTime: String(r.end_time),
+        slotIntervalMinutes: Number(r.slot_interval_minutes),
+        isOpen: Number(r.is_open) === 1,
+      });
+      rulesByClinic.set(cid, list);
+    }
+
+    return c.json({
+      clinics: clinicsRes.rows.map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        address: String(r.address),
+        phone: String(r.phone ?? ''),
+        mapUrl: String(r.map_url ?? ''),
+        paymentInstructions: String(r.payment_instructions ?? ''),
+        qrCodeKey: r.qr_code_key ? String(r.qr_code_key) : null,
+        isActive: Number(r.is_active) === 1,
+        sortOrder: Number(r.sort_order),
+        rules: rulesByClinic.get(String(r.id)) ?? [],
+      })),
+    });
+  });
+
+  // --- Public: Serve a clinic's GCash / payment QR code image ---
+  app.get('/api/clinics/:id/qr', async (c) => {
+    const id = c.req.param('id');
+    const res = await db.execute({
+      sql: `SELECT qr_code_key FROM clinics WHERE id = ?`,
+      args: [id],
+    });
+    const key = res.rows[0]?.qr_code_key ? String(res.rows[0].qr_code_key) : '';
+    if (!key || !isSafeProofKey(key)) {
+      return c.json({ error: 'QR code not found.' }, 404);
+    }
+    const result = await storage.get(key);
+    if (!result) {
+      return c.json({ error: 'QR code image not found.' }, 404);
+    }
+    return new Response(new Uint8Array(result.data), {
+      status: 200,
+      headers: {
+        'Content-Type': result.contentType,
+        'Cache-Control': 'public, max-age=300',
+      },
+    });
+  });
+
+  // --- Public: Services ---
+  app.get('/api/services', async (c) => {
+    const res = await db.execute(
+      `SELECT id, name, description, duration_minutes, price_php, deposit_php, is_active, sort_order
+       FROM services
+       WHERE is_active = 1
+       ORDER BY sort_order ASC, name ASC`,
+    );
+    return c.json({
+      services: res.rows.map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        description: String(r.description ?? ''),
+        durationMinutes: Number(r.duration_minutes),
+        pricePhp: Number(r.price_php),
+        depositPhp: Number(r.deposit_php),
+        isActive: Number(r.is_active) === 1,
+        sortOrder: Number(r.sort_order),
+      })),
+    });
+  });
+
+  // --- Public: Availability for a clinic, date, and optional service duration ---
+  app.get('/api/availability', async (c) => {
+    const clinicId = c.req.query('clinicId');
+    const date = c.req.query('date');
+    const serviceId = c.req.query('serviceId');
+    if (!clinicId || !date || !DATE_RE.test(date)) {
+      return c.json({ error: 'Valid clinicId and date (YYYY-MM-DD) are required.' }, 400);
+    }
+    let durationMinutes: number | undefined;
+    if (serviceId) {
+      const sRes = await db.execute({
+        sql: `SELECT duration_minutes FROM services WHERE id = ?`,
+        args: [serviceId],
+      });
+      if (sRes.rows[0]?.duration_minutes) {
+        durationMinutes = Number(sRes.rows[0].duration_minutes);
+      }
+    }
+    const slots = await getSlotsForDate(db, clinicId, date, durationMinutes);
+    return c.json({ clinicId, date, slots });
+  });
+
+  // --- Public: Month availability indicators for a clinic ---
+  app.get('/api/availability/month', async (c) => {
+    const clinicId = c.req.query('clinicId');
+    const month = c.req.query('month');
+    if (!clinicId || !month || !MONTH_RE.test(month)) {
+      return c.json({ error: 'Valid clinicId and month (YYYY-MM) are required.' }, 400);
+    }
+    const days = await getMonthAvailability(db, clinicId, month);
+    return c.json({ clinicId, month, days });
+  });
+
+  // --- Public: Lookup booking status by reference code (non-sensitive fields only) ---
+  app.get('/api/appointments/lookup', async (c) => {
+    const ref = (c.req.query('ref') ?? '').trim().toUpperCase();
+    if (!ref || ref.length < 4) {
+      return c.json({ error: 'Please enter a valid booking reference code.' }, 400);
+    }
+
+    const res = await db.execute({
+      sql: `SELECT a.reference_code, a.appointment_date, a.start_time, a.status,
+                   c.name AS clinic_name, c.address AS clinic_address,
+                   s.name AS service_name, s.deposit_php
+            FROM appointments a
+            JOIN clinics c ON c.id = a.clinic_id
+            JOIN services s ON s.id = a.service_id
+            WHERE UPPER(a.reference_code) = ?`,
+      args: [ref],
+    });
+
+    const row = res.rows[0];
+    if (!row) {
+      return c.json({ error: 'No booking found with that reference code.' }, 404);
+    }
+
+    return c.json({
+      appointment: {
+        referenceCode: String(row.reference_code),
+        status: String(row.status),
+        appointmentDate: String(row.appointment_date),
+        startTime: String(row.start_time),
+        clinicName: String(row.clinic_name),
+        clinicAddress: String(row.clinic_address),
+        serviceName: String(row.service_name),
+        depositPhp: Number(row.deposit_php),
+      },
+    });
+  });
+
+  // --- Public: Book appointment + upload proof of payment (locks slot as pending) ---
+  app.post('/api/appointments', async (c) => {
+    const body = await c.req.parseBody();
+    const proof = body['paymentProof'];
+
+    const parsed = AppointmentFieldsSchema.safeParse({
+      clinicId: typeof body['clinicId'] === 'string' ? body['clinicId'] : '',
+      serviceId: typeof body['serviceId'] === 'string' ? body['serviceId'] : '',
+      patientName: typeof body['patientName'] === 'string' ? body['patientName'] : '',
+      patientEmail: typeof body['patientEmail'] === 'string' ? body['patientEmail'] : '',
+      patientPhone: typeof body['patientPhone'] === 'string' ? body['patientPhone'] : '',
+      appointmentDate: typeof body['appointmentDate'] === 'string' ? body['appointmentDate'] : '',
+      startTime: typeof body['startTime'] === 'string' ? body['startTime'] : '',
+      notes: typeof body['notes'] === 'string' ? body['notes'] : '',
+      paymentReference: typeof body['paymentReference'] === 'string' ? body['paymentReference'] : '',
+    });
+
+    if (!parsed.success) {
+      return c.json({ error: 'Please check your booking details.', details: parsed.error.flatten() }, 400);
+    }
+
+    if (!(proof instanceof File) || proof.size === 0) {
+      return c.json({ error: 'Proof of payment screenshot is required.' }, 400);
+    }
+
+    const ext = ALLOWED_IMAGE_TYPES[proof.type.toLowerCase()];
+    if (!ext) {
+      return c.json({ error: 'Proof of payment must be a JPG, PNG, or WebP image.' }, 400);
+    }
+
+    if (proof.size > MAX_PROOF_BYTES) {
+      return c.json({ error: 'Proof of payment image must be 5 MB or smaller.' }, 413);
+    }
+
+    const data = parsed.data;
+
+    // Verify clinic & service exist and are active
+    const clinicRes = await db.execute({
+      sql: `SELECT id, name, address FROM clinics WHERE id = ? AND is_active = 1`,
+      args: [data.clinicId],
+    });
+    if (!clinicRes.rows[0]) {
+      return c.json({ error: 'Selected clinic is not available.' }, 400);
+    }
+
+    const serviceRes = await db.execute({
+      sql: `SELECT id, name, duration_minutes, price_php, deposit_php FROM services WHERE id = ? AND is_active = 1`,
+      args: [data.serviceId],
+    });
+    if (!serviceRes.rows[0]) {
+      return c.json({ error: 'Selected service is not available.' }, 400);
+    }
+
+    const serviceDuration = Number(serviceRes.rows[0].duration_minutes);
+
+    // Check slot duration fits cleanly and doesn't overlap any active booking at ANY clinic
+    const slots = await getSlotsForDate(db, data.clinicId, data.appointmentDate, serviceDuration);
+    const matching = slots.find((s) => s.time === data.startTime);
+    if (!matching || matching.status !== 'open') {
+      return c.json(
+        { error: 'That time slot overlaps another booking or is no longer available. Please pick another open time.' },
+        409,
+      );
+    }
+
+    const proofKey = `${randomUUID()}${ext}`;
+    const bytes = new Uint8Array(await proof.arrayBuffer());
+    await storage.save(proofKey, bytes, proof.type.toLowerCase());
+
+    const id = randomUUID();
+    const referenceCode = generateReferenceCode();
+
+    try {
+      await db.execute({
+        sql: `INSERT INTO appointments (
+                id, reference_code, clinic_id, service_id, patient_name, patient_email, patient_phone,
+                appointment_date, start_time, status, notes, payment_proof_key, payment_reference
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+        args: [
+          id,
+          referenceCode,
+          data.clinicId,
+          data.serviceId,
+          data.patientName,
+          data.patientEmail,
+          data.patientPhone,
+          data.appointmentDate,
+          data.startTime,
+          data.notes,
+          proofKey,
+          data.paymentReference,
+        ],
+      });
+    } catch (err: unknown) {
+      await storage.delete(proofKey);
+      const message = String((err as Error)?.message ?? '');
+      if (message.includes('UNIQUE') || message.includes('constraint')) {
+        return c.json(
+          { error: 'That time slot was just reserved by another patient. Please pick another time.' },
+          409,
+        );
+      }
+      throw err;
+    }
+
+    return c.json(
+      {
+        appointment: {
+          id,
+          referenceCode,
+          status: 'pending',
+          clinicName: String(clinicRes.rows[0].name),
+          clinicAddress: String(clinicRes.rows[0].address),
+          serviceName: String(serviceRes.rows[0].name),
+          depositPhp: Number(serviceRes.rows[0].deposit_php),
+          appointmentDate: data.appointmentDate,
+          startTime: data.startTime,
+          patientName: data.patientName,
+        },
+      },
+      201,
+    );
+  });
+
+  // --- Admin: Login / Logout / Session ---
+  app.post('/api/admin/login', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const password = typeof json?.password === 'string' ? json.password : '';
+    if (!password || !(await verifyAdminPassword(db, password, adminPassword))) {
+      return c.json({ error: 'Invalid admin PIN or password.' }, 401);
+    }
+
+    const { token, expiresAt } = await createAdminSession(db);
+    setCookie(c, ADMIN_SESSION_COOKIE, token, {
+      httpOnly: true,
+      sameSite: 'Lax',
+      path: '/',
+      maxAge: 60 * 60 * 24 * 7,
+    });
+    return c.json({ token, expiresAt });
+  });
+
+  app.post('/api/admin/logout', async (c) => {
+    const token = extractSessionToken(c);
+    if (token) {
+      await deleteAdminSession(db, token);
+    }
+    deleteCookie(c, ADMIN_SESSION_COOKIE, { path: '/' });
+    return c.json({ ok: true });
+  });
+
+  // Auth middleware for all other /api/admin/* routes
+  app.use('/api/admin/*', async (c, next) => {
+    const path = c.req.path;
+    if (path === '/api/admin/login' || path === '/api/admin/logout') {
+      return next();
+    }
+    const token = extractSessionToken(c);
+    const valid = await isValidAdminSession(db, token);
+    if (!valid) {
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    return next();
+  });
+
+  app.get('/api/admin/me', (c) => c.json({ authenticated: true }));
+
+  app.put('/api/admin/password', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const currentPassword = typeof json?.currentPassword === 'string' ? json.currentPassword : '';
+    const newPassword = typeof json?.newPassword === 'string' ? json.newPassword.trim() : '';
+
+    if (!currentPassword || !(await verifyAdminPassword(db, currentPassword, adminPassword))) {
+      return c.json({ error: 'Current PIN / password is incorrect.' }, 401);
+    }
+    if (newPassword.length < 4 || newPassword.length > 64) {
+      return c.json({ error: 'New PIN / password must be between 4 and 64 characters.' }, 400);
+    }
+
+    await setAdminPassword(db, newPassword);
+    return c.json({ ok: true });
+  });
+
+  // --- Admin: Proof-of-payment image (auth-gated) ---
+  app.get('/api/admin/proofs/:key', async (c) => {
+    const key = c.req.param('key');
+    if (!isSafeProofKey(key)) {
+      return c.json({ error: 'Invalid proof key' }, 400);
+    }
+    const result = await storage.get(key);
+    if (!result) {
+      return c.json({ error: 'Proof image not found' }, 404);
+    }
+    return new Response(new Uint8Array(result.data), {
+      status: 200,
+      headers: {
+        'Content-Type': result.contentType,
+        'Cache-Control': 'private, max-age=300',
+      },
+    });
+  });
+
+  // --- Admin: Appointments ---
+  app.get('/api/admin/appointments', async (c) => {
+    const statusFilter = c.req.query('status');
+    const clinicFilter = c.req.query('clinicId');
+
+    const conditions: string[] = [];
+    const args: string[] = [];
+
+    if (statusFilter && statusFilter !== 'all') {
+      conditions.push('a.status = ?');
+      args.push(statusFilter);
+    }
+    if (clinicFilter && clinicFilter !== 'all') {
+      conditions.push('a.clinic_id = ?');
+      args.push(clinicFilter);
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const listRes = await db.execute({
+      sql: `SELECT a.id, a.reference_code, a.clinic_id, c.name AS clinic_name, a.service_id,
+                   s.name AS service_name, s.price_php, s.deposit_php,
+                   a.patient_name, a.patient_email, a.patient_phone,
+                   a.appointment_date, a.start_time, a.status, a.notes,
+                   a.payment_proof_key, a.payment_reference, a.created_at, a.updated_at
+            FROM appointments a
+            JOIN clinics c ON c.id = a.clinic_id
+            JOIN services s ON s.id = a.service_id
+            ${where}
+            ORDER BY a.appointment_date ASC, a.start_time ASC`,
+      args,
+    });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const countRes = await db.execute({
+      sql: `SELECT
+              COUNT(*) AS total,
+              SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+              SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END) AS confirmed,
+              SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+              SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected,
+              SUM(CASE WHEN appointment_date = ? AND status IN ('pending', 'confirmed') THEN 1 ELSE 0 END) AS today
+            FROM appointments`,
+      args: [today],
+    });
+    const counts = countRes.rows[0];
+
+    return c.json({
+      appointments: listRes.rows.map((r) => ({
+        id: String(r.id),
+        referenceCode: String(r.reference_code),
+        clinicId: String(r.clinic_id),
+        clinicName: String(r.clinic_name),
+        serviceId: String(r.service_id),
+        serviceName: String(r.service_name),
+        pricePhp: Number(r.price_php),
+        depositPhp: Number(r.deposit_php),
+        patientName: String(r.patient_name),
+        patientEmail: String(r.patient_email),
+        patientPhone: String(r.patient_phone),
+        appointmentDate: String(r.appointment_date),
+        startTime: String(r.start_time),
+        status: String(r.status),
+        notes: String(r.notes ?? ''),
+        paymentProofKey: String(r.payment_proof_key),
+        paymentReference: String(r.payment_reference ?? ''),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      })),
+      counts: {
+        total: Number(counts?.total ?? 0),
+        pending: Number(counts?.pending ?? 0),
+        confirmed: Number(counts?.confirmed ?? 0),
+        completed: Number(counts?.completed ?? 0),
+        rejected: Number(counts?.rejected ?? 0),
+        today: Number(counts?.today ?? 0),
+      },
+    });
+  });
+
+  app.patch('/api/admin/appointments/:id', async (c) => {
+    const id = c.req.param('id');
+    const json = await c.req.json().catch(() => null);
+    const parsed = AppointmentStatusSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid status.' }, 400);
+    }
+
+    try {
+      const res = await db.execute({
+        sql: `UPDATE appointments SET status = ?, updated_at = datetime('now') WHERE id = ?`,
+        args: [parsed.data.status, id],
+      });
+      if (res.rowsAffected === 0) {
+        return c.json({ error: 'Appointment not found.' }, 404);
+      }
+    } catch (err: unknown) {
+      const message = String((err as Error)?.message ?? '');
+      if (message.includes('UNIQUE') || message.includes('constraint')) {
+        return c.json({ error: 'Another active appointment already holds that date and time.' }, 409);
+      }
+      throw err;
+    }
+
+    return c.json({ ok: true, id, status: parsed.data.status });
+  });
+
+  // --- Admin: Clinics CRUD ---
+  app.get('/api/admin/clinics', async (c) => {
+    const res = await db.execute(
+      `SELECT id, name, address, phone, map_url, payment_instructions, qr_code_key, is_active, sort_order
+       FROM clinics
+       ORDER BY sort_order ASC, name ASC`,
+    );
+    return c.json({
+      clinics: res.rows.map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        address: String(r.address),
+        phone: String(r.phone ?? ''),
+        mapUrl: String(r.map_url ?? ''),
+        paymentInstructions: String(r.payment_instructions ?? ''),
+        qrCodeKey: r.qr_code_key ? String(r.qr_code_key) : null,
+        isActive: Number(r.is_active) === 1,
+        sortOrder: Number(r.sort_order),
+      })),
+    });
+  });
+
+  app.post('/api/admin/clinics/:id/qr', async (c) => {
+    const id = c.req.param('id');
+    const existing = await db.execute({
+      sql: `SELECT id, qr_code_key FROM clinics WHERE id = ?`,
+      args: [id],
+    });
+    if (!existing.rows[0]) {
+      return c.json({ error: 'Clinic not found.' }, 404);
+    }
+
+    const body = await c.req.parseBody();
+    const file = body['qrImage'];
+    if (!(file instanceof File) || file.size === 0) {
+      return c.json({ error: 'QR code image file is required.' }, 400);
+    }
+    const ext = ALLOWED_IMAGE_TYPES[file.type.toLowerCase()];
+    if (!ext) {
+      return c.json({ error: 'QR code must be a JPG, PNG, or WebP image.' }, 400);
+    }
+    if (file.size > MAX_PROOF_BYTES) {
+      return c.json({ error: 'QR code image must be 5 MB or smaller.' }, 413);
+    }
+
+    const newKey = `qr-${randomUUID()}${ext}`;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    await storage.save(newKey, bytes, file.type.toLowerCase());
+
+    await db.execute({
+      sql: `UPDATE clinics SET qr_code_key = ? WHERE id = ?`,
+      args: [newKey, id],
+    });
+
+    const oldKey = existing.rows[0].qr_code_key ? String(existing.rows[0].qr_code_key) : '';
+    if (oldKey && isSafeProofKey(oldKey)) {
+      await storage.delete(oldKey);
+    }
+
+    return c.json({ ok: true, qrCodeKey: newKey }, 200);
+  });
+
+  app.delete('/api/admin/clinics/:id/qr', async (c) => {
+    const id = c.req.param('id');
+    const existing = await db.execute({
+      sql: `SELECT qr_code_key FROM clinics WHERE id = ?`,
+      args: [id],
+    });
+    if (!existing.rows[0]) {
+      return c.json({ error: 'Clinic not found.' }, 404);
+    }
+    const oldKey = existing.rows[0].qr_code_key ? String(existing.rows[0].qr_code_key) : '';
+    await db.execute({ sql: `UPDATE clinics SET qr_code_key = NULL WHERE id = ?`, args: [id] });
+    if (oldKey && isSafeProofKey(oldKey)) {
+      await storage.delete(oldKey);
+    }
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/admin/clinics', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = ClinicSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid clinic details.', details: parsed.error.flatten() }, 400);
+    }
+    const id = `clinic-${randomUUID().slice(0, 8)}`;
+    const d = parsed.data;
+    await db.execute({
+      sql: `INSERT INTO clinics (id, name, address, phone, map_url, payment_instructions, is_active, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [id, d.name, d.address, d.phone, d.mapUrl, d.paymentInstructions, d.isActive ? 1 : 0, d.sortOrder],
+    });
+    // Create default Mon-Fri schedule rows for the new clinic
+    await seedDefaultClinicRules(db, id, [1, 2, 3, 4, 5]);
+    return c.json({ id, ...d }, 201);
+  });
+
+  app.put('/api/admin/clinics/:id', async (c) => {
+    const id = c.req.param('id');
+    const json = await c.req.json().catch(() => null);
+    const parsed = ClinicSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid clinic details.', details: parsed.error.flatten() }, 400);
+    }
+    const d = parsed.data;
+    const res = await db.execute({
+      sql: `UPDATE clinics
+            SET name = ?, address = ?, phone = ?, map_url = ?, payment_instructions = ?, is_active = ?, sort_order = ?
+            WHERE id = ?`,
+      args: [d.name, d.address, d.phone, d.mapUrl, d.paymentInstructions, d.isActive ? 1 : 0, d.sortOrder, id],
+    });
+    if (res.rowsAffected === 0) {
+      return c.json({ error: 'Clinic not found.' }, 404);
+    }
+    return c.json({ id, ...d });
+  });
+
+  app.delete('/api/admin/clinics/:id', async (c) => {
+    const id = c.req.param('id');
+    // Soft-deactivate if clinic has appointments so history stays intact
+    const countRes = await db.execute({
+      sql: `SELECT COUNT(*) AS count FROM appointments WHERE clinic_id = ?`,
+      args: [id],
+    });
+    if (Number(countRes.rows[0]?.count ?? 0) > 0) {
+      await db.execute({ sql: `UPDATE clinics SET is_active = 0 WHERE id = ?`, args: [id] });
+      return c.json({ ok: true, deactivated: true });
+    }
+    const res = await db.execute({ sql: `DELETE FROM clinics WHERE id = ?`, args: [id] });
+    if (res.rowsAffected === 0) {
+      return c.json({ error: 'Clinic not found.' }, 404);
+    }
+    return c.json({ ok: true, deleted: true });
+  });
+
+  // --- Admin: Services CRUD ---
+  app.get('/api/admin/services', async (c) => {
+    const res = await db.execute(
+      `SELECT id, name, description, duration_minutes, price_php, deposit_php, is_active, sort_order
+       FROM services ORDER BY sort_order ASC, name ASC`,
+    );
+    return c.json({
+      services: res.rows.map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        description: String(r.description ?? ''),
+        durationMinutes: Number(r.duration_minutes),
+        pricePhp: Number(r.price_php),
+        depositPhp: Number(r.deposit_php),
+        isActive: Number(r.is_active) === 1,
+        sortOrder: Number(r.sort_order),
+      })),
+    });
+  });
+
+  app.post('/api/admin/services', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = ServiceSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid service details.', details: parsed.error.flatten() }, 400);
+    }
+    const id = `srv-${randomUUID().slice(0, 8)}`;
+    const d = parsed.data;
+    await db.execute({
+      sql: `INSERT INTO services (id, name, description, duration_minutes, price_php, deposit_php, is_active, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [id, d.name, d.description, d.durationMinutes, d.pricePhp, d.depositPhp, d.isActive ? 1 : 0, d.sortOrder],
+    });
+    return c.json({ id, ...d }, 201);
+  });
+
+  app.put('/api/admin/services/:id', async (c) => {
+    const id = c.req.param('id');
+    const json = await c.req.json().catch(() => null);
+    const parsed = ServiceSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid service details.', details: parsed.error.flatten() }, 400);
+    }
+    const d = parsed.data;
+    const res = await db.execute({
+      sql: `UPDATE services
+            SET name = ?, description = ?, duration_minutes = ?, price_php = ?, deposit_php = ?, is_active = ?, sort_order = ?
+            WHERE id = ?`,
+      args: [d.name, d.description, d.durationMinutes, d.pricePhp, d.depositPhp, d.isActive ? 1 : 0, d.sortOrder, id],
+    });
+    if (res.rowsAffected === 0) {
+      return c.json({ error: 'Service not found.' }, 404);
+    }
+    return c.json({ id, ...d });
+  });
+
+  app.delete('/api/admin/services/:id', async (c) => {
+    const id = c.req.param('id');
+    const countRes = await db.execute({
+      sql: `SELECT COUNT(*) AS count FROM appointments WHERE service_id = ?`,
+      args: [id],
+    });
+    if (Number(countRes.rows[0]?.count ?? 0) > 0) {
+      await db.execute({ sql: `UPDATE services SET is_active = 0 WHERE id = ?`, args: [id] });
+      return c.json({ ok: true, deactivated: true });
+    }
+    const res = await db.execute({ sql: `DELETE FROM services WHERE id = ?`, args: [id] });
+    if (res.rowsAffected === 0) {
+      return c.json({ error: 'Service not found.' }, 404);
+    }
+    return c.json({ ok: true, deleted: true });
+  });
+
+  // --- Admin: Availability Rules (per clinic) ---
+  app.get('/api/admin/availability-rules', async (c) => {
+    const clinicId = c.req.query('clinicId');
+    const res = clinicId
+      ? await db.execute({
+          sql: `SELECT id, clinic_id, day_of_week, start_time, end_time, slot_interval_minutes, is_open
+                FROM availability_rules WHERE clinic_id = ? ORDER BY day_of_week ASC`,
+          args: [clinicId],
+        })
+      : await db.execute(
+          `SELECT id, clinic_id, day_of_week, start_time, end_time, slot_interval_minutes, is_open
+           FROM availability_rules ORDER BY clinic_id ASC, day_of_week ASC`,
+        );
+
+    return c.json({
+      rules: res.rows.map((r) => ({
+        id: String(r.id),
+        clinicId: String(r.clinic_id),
+        dayOfWeek: Number(r.day_of_week),
+        startTime: String(r.start_time),
+        endTime: String(r.end_time),
+        slotIntervalMinutes: Number(r.slot_interval_minutes),
+        isOpen: Number(r.is_open) === 1,
+      })),
+    });
+  });
+
+  app.put('/api/admin/availability-rules', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = AvailabilityRuleUpdateSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid schedule rules.', details: parsed.error.flatten() }, 400);
+    }
+
+    const { clinicId, rules } = parsed.data;
+    for (const r of rules) {
+      await db.execute({
+        sql: `INSERT INTO availability_rules (id, clinic_id, day_of_week, start_time, end_time, slot_interval_minutes, is_open)
+              VALUES (?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(clinic_id, day_of_week) DO UPDATE SET
+                start_time = excluded.start_time,
+                end_time = excluded.end_time,
+                slot_interval_minutes = excluded.slot_interval_minutes,
+                is_open = excluded.is_open`,
+        args: [`${clinicId}-day-${r.dayOfWeek}`, clinicId, r.dayOfWeek, r.startTime, r.endTime, r.slotIntervalMinutes, r.isOpen ? 1 : 0],
+      });
+    }
+
+    return c.json({ ok: true, clinicId });
+  });
+
+  // --- Admin: Blocked Dates ---
+  app.get('/api/admin/blocked-dates', async (c) => {
+    const res = await db.execute(
+      `SELECT b.id, b.clinic_id, c.name AS clinic_name, b.date, b.reason, b.start_time, b.end_time
+       FROM blocked_dates b
+       LEFT JOIN clinics c ON c.id = b.clinic_id
+       ORDER BY b.date ASC, b.start_time ASC`,
+    );
+    return c.json({
+      blockedDates: res.rows.map((r) => ({
+        id: String(r.id),
+        clinicId: r.clinic_id ? String(r.clinic_id) : null,
+        clinicName: r.clinic_name ? String(r.clinic_name) : 'All Clinics',
+        date: String(r.date),
+        reason: String(r.reason ?? ''),
+        startTime: r.start_time ? String(r.start_time) : null,
+        endTime: r.end_time ? String(r.end_time) : null,
+      })),
+    });
+  });
+
+  app.post('/api/admin/blocked-dates', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = BlockedDateSchema.safeParse(json);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid blocked date.', details: parsed.error.flatten() }, 400);
+    }
+    const id = `blk-${randomUUID().slice(0, 8)}`;
+    const d = parsed.data;
+    await db.execute({
+      sql: `INSERT INTO blocked_dates (id, clinic_id, date, reason, start_time, end_time)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+      args: [id, d.clinicId, d.date, d.reason, d.startTime, d.endTime],
+    });
+    return c.json({ id, ...d }, 201);
+  });
+
+  app.delete('/api/admin/blocked-dates/:id', async (c) => {
+    const id = c.req.param('id');
+    const res = await db.execute({ sql: `DELETE FROM blocked_dates WHERE id = ?`, args: [id] });
+    if (res.rowsAffected === 0) {
+      return c.json({ error: 'Blocked date not found.' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  return app;
+}
