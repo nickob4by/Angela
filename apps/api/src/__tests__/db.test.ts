@@ -24,6 +24,7 @@ describe('database schema & cross-clinic slot lock', () => {
       'appointments',
       'availability_rules',
       'blocked_dates',
+      'clinic_services',
       'clinics',
       'services',
     ]);

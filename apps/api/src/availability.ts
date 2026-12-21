@@ -13,6 +13,7 @@ export interface DaySummary {
   date: string;
   status: 'open' | 'full' | 'closed';
   openCount: number;
+  clinicIds?: string[];
 }
 
 export function timeToMinutes(hhmm: string): number {
@@ -107,7 +108,7 @@ export async function getSlotsForDate(
 
   // Active appointments lock the dentist's actual duration range across ALL clinics
   const apptRes = await db.execute({
-    sql: `SELECT a.start_time, a.status, COALESCE(s.duration_minutes, 60) AS duration_minutes
+    sql: `SELECT a.start_time, a.status, COALESCE(a.duration_minutes, s.duration_minutes, 60) AS duration_minutes
           FROM appointments a
           LEFT JOIN services s ON s.id = a.service_id
           WHERE a.appointment_date = ? AND a.status IN ('pending', 'confirmed')`,
@@ -193,7 +194,7 @@ export async function getMonthAvailability(
       args: [monthPrefix, clinicId],
     }),
     db.execute({
-      sql: `SELECT a.appointment_date, a.start_time, COALESCE(s.duration_minutes, 60) AS duration_minutes
+      sql: `SELECT a.appointment_date, a.start_time, COALESCE(a.duration_minutes, s.duration_minutes, 60) AS duration_minutes
             FROM appointments a
             LEFT JOIN services s ON s.id = a.service_id
             WHERE a.appointment_date LIKE ? AND a.status IN ('pending', 'confirmed')`,
@@ -270,6 +271,133 @@ export async function getMonthAvailability(
       date: dateStr,
       status: openCount > 0 ? 'open' : 'full',
       openCount,
+    });
+  }
+
+  return summaries;
+}
+
+export async function getMonthAvailabilityAllClinics(
+  db: Client,
+  monthStr: string,
+  now: Date = new Date(),
+): Promise<DaySummary[]> {
+  const [year, month] = monthStr.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const monthPrefix = `${year}-${String(month).padStart(2, '0')}-%`;
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  // Only 3 DB queries total for all active clinics across the entire month
+  const [rulesRes, blockedRes, apptsRes] = await Promise.all([
+    db.execute({
+      sql: `SELECT r.clinic_id, r.day_of_week, r.start_time, r.end_time, r.slot_interval_minutes, r.is_open
+            FROM availability_rules r
+            JOIN clinics c ON c.id = r.clinic_id
+            WHERE c.is_active = 1 AND r.is_open = 1
+            ORDER BY c.sort_order ASC, c.name ASC`,
+      args: [],
+    }),
+    db.execute({
+      sql: `SELECT clinic_id, date, start_time, end_time
+            FROM blocked_dates
+            WHERE date LIKE ?`,
+      args: [monthPrefix],
+    }),
+    db.execute({
+      sql: `SELECT a.appointment_date, a.start_time, COALESCE(a.duration_minutes, s.duration_minutes, 60) AS duration_minutes
+            FROM appointments a
+            LEFT JOIN services s ON s.id = a.service_id
+            WHERE a.appointment_date LIKE ? AND a.status IN ('pending', 'confirmed')`,
+      args: [monthPrefix],
+    }),
+  ]);
+
+  type RuleEntry = { clinicId: string; startTime: string; endTime: string; intervalMin: number };
+  const rulesByDow = new Map<number, RuleEntry[]>();
+  for (const r of rulesRes.rows) {
+    const dow = Number(r.day_of_week);
+    const list = rulesByDow.get(dow) ?? [];
+    list.push({
+      clinicId: String(r.clinic_id),
+      startTime: String(r.start_time),
+      endTime: String(r.end_time),
+      intervalMin: Number(r.slot_interval_minutes),
+    });
+    rulesByDow.set(dow, list);
+  }
+
+  const blocksByDate = new Map<
+    string,
+    Array<{ clinicId: string | null; start: string | null; end: string | null }>
+  >();
+  for (const b of blockedRes.rows) {
+    const dt = String(b.date);
+    const list = blocksByDate.get(dt) ?? [];
+    list.push({
+      clinicId: b.clinic_id ? String(b.clinic_id) : null,
+      start: b.start_time ? String(b.start_time) : null,
+      end: b.end_time ? String(b.end_time) : null,
+    });
+    blocksByDate.set(dt, list);
+  }
+
+  const apptsByDate = new Map<string, Array<{ start: number; end: number }>>();
+  for (const a of apptsRes.rows) {
+    const dt = String(a.appointment_date);
+    const start = timeToMinutes(String(a.start_time));
+    const end = start + Number(a.duration_minutes);
+    const list = apptsByDate.get(dt) ?? [];
+    list.push({ start, end });
+    apptsByDate.set(dt, list);
+  }
+
+  const summaries: DaySummary[] = [];
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const dow = dayOfWeekFromDate(dateStr);
+    const dayRules = rulesByDow.get(dow) ?? [];
+
+    if (dayRules.length === 0) {
+      summaries.push({ date: dateStr, status: 'closed', openCount: 0, clinicIds: [] });
+      continue;
+    }
+
+    const dayBlocks = blocksByDate.get(dateStr) ?? [];
+    const dayAppts = apptsByDate.get(dateStr) ?? [];
+    const isToday = dateStr === todayStr;
+
+    const openClinicIds: string[] = [];
+    let totalOpen = 0;
+
+    for (const rule of dayRules) {
+      const slotTimes = generateSlotTimes(rule.startTime, rule.endTime, rule.intervalMin);
+      const clinicBlocks = dayBlocks.filter((b) => b.clinicId === null || b.clinicId === rule.clinicId);
+      let clinicOpen = 0;
+      for (const time of slotTimes) {
+        const slotStart = timeToMinutes(time);
+        if (isToday && slotStart <= nowMinutes) continue;
+        const slotEnd = slotStart + rule.intervalMin;
+        const hasAppt = dayAppts.some((r) => rangesOverlap(slotStart, slotEnd, r.start, r.end));
+        if (hasAppt) continue;
+        const isBlocked = clinicBlocks.some((b) =>
+          !b.start || !b.end
+            ? true
+            : rangesOverlap(slotStart, slotEnd, timeToMinutes(b.start), timeToMinutes(b.end)),
+        );
+        if (!isBlocked) clinicOpen++;
+      }
+      if (clinicOpen > 0) {
+        openClinicIds.push(rule.clinicId);
+        totalOpen += clinicOpen;
+      }
+    }
+
+    summaries.push({
+      date: dateStr,
+      status: openClinicIds.length > 0 ? 'open' : 'full',
+      openCount: totalOpen,
+      clinicIds: openClinicIds,
     });
   }
 

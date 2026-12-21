@@ -21,6 +21,13 @@ export interface Clinic {
   rules?: AvailabilityRule[];
 }
 
+export interface ServiceClinicPricing {
+  clinicId: string;
+  clinicName: string;
+  pricePhp: number;
+  depositPhp: number;
+}
+
 export interface Service {
   id: string;
   name: string;
@@ -28,8 +35,27 @@ export interface Service {
   durationMinutes: number;
   pricePhp: number;
   depositPhp: number;
+  minPricePhp?: number;
+  maxPricePhp?: number;
+  minDepositPhp?: number;
+  maxDepositPhp?: number;
+  clinicIds?: string[];
+  clinicPricing?: ServiceClinicPricing[];
   isActive: boolean;
   sortOrder: number;
+}
+
+export interface ClinicServiceConfig {
+  serviceId: string;
+  serviceName: string;
+  serviceIsActive: boolean;
+  basePricePhp: number;
+  baseDepositPhp: number;
+  baseDurationMinutes: number;
+  isAvailable: boolean;
+  pricePhp: number | null;
+  depositPhp: number | null;
+  durationMinutes: number | null;
 }
 
 export type SlotStatus = 'open' | 'blocked' | 'pending' | 'confirmed';
@@ -45,6 +71,7 @@ export interface DaySummary {
   date: string;
   status: 'open' | 'full' | 'closed';
   openCount: number;
+  clinicIds?: string[];
 }
 
 export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'rejected' | 'cancelled';

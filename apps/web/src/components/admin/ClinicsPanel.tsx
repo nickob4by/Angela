@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ImagePlus, Loader2, MapPin, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ImagePlus, Loader2, MapPin, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { Clinic } from '../../types';
+import { ClinicServicesModal } from './ClinicServicesModal';
 
 const EMPTY_FORM = {
   name: '',
@@ -29,6 +30,7 @@ export function ClinicsPanel({
   const [saving, setSaving] = useState(false);
   const [qrBusy, setQrBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [pricingClinic, setPricingClinic] = useState<Clinic | null>(null);
 
   const editingClinic = editingId ? clinics.find((c) => c.id === editingId) ?? null : null;
 
@@ -189,6 +191,14 @@ export function ClinicsPanel({
                 <span>{clinic.address}</span>
               </p>
               {clinic.phone && <p className="mt-1 text-xs text-[#6c637a]">{clinic.phone}</p>}
+              <button
+                type="button"
+                onClick={() => setPricingClinic(clinic)}
+                className="mt-3 inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-[#dfd5ee] bg-[#faf7fc] px-3 text-[11px] font-semibold text-[#6b3fa0] transition hover:border-[#6b3fa0] hover:bg-[#f1ebf8]"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Services &amp; Pricing
+              </button>
             </div>
 
             <div className="flex shrink-0 gap-1.5">
@@ -429,6 +439,7 @@ export function ClinicsPanel({
           </motion.div>
         )}
       </AnimatePresence>
+      <ClinicServicesModal clinic={pricingClinic} onClose={() => setPricingClinic(null)} />
     </div>
   );
 }

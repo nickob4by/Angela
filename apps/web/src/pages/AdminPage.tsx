@@ -5,6 +5,7 @@ import {
   Building2,
   CalendarClock,
   CalendarCheck2,
+  LayoutDashboard,
   Loader2,
   LogOut,
   Settings,
@@ -13,6 +14,7 @@ import {
 import { AdminLogin } from '../components/admin/AdminLogin';
 import { AppointmentsPanel } from '../components/admin/AppointmentsPanel';
 import { ClinicsPanel } from '../components/admin/ClinicsPanel';
+import { DashboardPanel } from '../components/admin/DashboardPanel';
 import { SchedulePanel } from '../components/admin/SchedulePanel';
 import { ServicesPanel } from '../components/admin/ServicesPanel';
 import { SettingsPanel } from '../components/admin/SettingsPanel';
@@ -26,7 +28,7 @@ import type {
   Service,
 } from '../types';
 
-type TabKey = 'appointments' | 'clinics' | 'schedule' | 'services' | 'settings';
+type TabKey = 'dashboard' | 'bookings' | 'clinics' | 'schedule' | 'services' | 'settings';
 
 const EMPTY_COUNTS: AppointmentCounts = {
   total: 0,
@@ -39,8 +41,10 @@ const EMPTY_COUNTS: AppointmentCounts = {
 
 export function AdminPage() {
   const [authState, setAuthState] = useState<'checking' | 'anon' | 'authed'>('checking');
-  const [tab, setTab] = useState<TabKey>('appointments');
+  const [tab, setTab] = useState<TabKey>('dashboard');
 
+  const [dashboardAppointments, setDashboardAppointments] = useState<AdminAppointment[]>([]);
+  const [dashboardCounts, setDashboardCounts] = useState<AppointmentCounts>(EMPTY_COUNTS);
   const [appointments, setAppointments] = useState<AdminAppointment[]>([]);
   const [counts, setCounts] = useState<AppointmentCounts>(EMPTY_COUNTS);
   const [clinics, setClinics] = useState<Clinic[]>([]);
@@ -49,6 +53,8 @@ export function AdminPage() {
   const [clinicFilter, setClinicFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState('');
   const [monthFilter, setMonthFilter] = useState('');
+
+  const todayDate = new Date().toISOString().slice(0, 10);
 
   useEffect(() => {
     api
@@ -67,6 +73,12 @@ export function AdminPage() {
     setServices(res.services);
   }, []);
 
+  const refreshDashboard = useCallback(async () => {
+    const res = await api.getAdminAppointments('all', 'all', '', '');
+    setDashboardAppointments(res.appointments);
+    setDashboardCounts(res.counts);
+  }, []);
+
   const refreshAppointments = useCallback(async () => {
     const res = await api.getAdminAppointments(statusFilter, clinicFilter, dateFilter, monthFilter);
     setAppointments(res.appointments);
@@ -77,7 +89,8 @@ export function AdminPage() {
     if (authState !== 'authed') return;
     refreshClinics();
     refreshServices();
-  }, [authState, refreshClinics, refreshServices]);
+    refreshDashboard();
+  }, [authState, refreshClinics, refreshServices, refreshDashboard]);
 
   useEffect(() => {
     if (authState !== 'authed') return;
@@ -86,7 +99,15 @@ export function AdminPage() {
 
   async function handleUpdateStatus(id: string, status: AppointmentStatus) {
     await api.updateAppointmentStatus(id, status);
-    await refreshAppointments();
+    await Promise.all([refreshDashboard(), refreshAppointments()]);
+  }
+
+  function handleOpenBookings(opts?: { status?: string; date?: string }) {
+    setClinicFilter('all');
+    setMonthFilter('');
+    setStatusFilter(opts?.status ?? 'all');
+    setDateFilter(opts?.date ?? '');
+    setTab('bookings');
   }
 
   async function handleLogout() {
@@ -107,7 +128,8 @@ export function AdminPage() {
   }
 
   const tabs: Array<{ key: TabKey; label: string; icon: typeof CalendarCheck2 }> = [
-    { key: 'appointments', label: 'Appointments', icon: CalendarCheck2 },
+    { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { key: 'bookings', label: 'Bookings', icon: CalendarCheck2 },
     { key: 'clinics', label: 'Clinics', icon: Building2 },
     { key: 'schedule', label: 'Schedules', icon: CalendarClock },
     { key: 'services', label: 'Services', icon: Sparkles },
@@ -164,9 +186,9 @@ export function AdminPage() {
               >
                 <Icon className="h-4 w-4" />
                 {label}
-                {key === 'appointments' && counts.pending > 0 && (
+                {key === 'bookings' && dashboardCounts.pending > 0 && (
                   <span className="ml-0.5 inline-flex min-w-[20px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                    {counts.pending}
+                    {dashboardCounts.pending}
                   </span>
                 )}
               </button>
@@ -174,7 +196,20 @@ export function AdminPage() {
           })}
         </div>
 
-        {tab === 'appointments' && (
+        {tab === 'dashboard' && (
+          <DashboardPanel
+            appointments={dashboardAppointments}
+            counts={dashboardCounts}
+            clinicCount={clinics.filter((c) => c.isActive).length}
+            serviceCount={services.filter((s) => s.isActive).length}
+            todayDate={todayDate}
+            onUpdateStatus={handleUpdateStatus}
+            onOpenBookings={handleOpenBookings}
+            onOpenTab={(nextTab) => setTab(nextTab)}
+          />
+        )}
+
+        {tab === 'bookings' && (
           <AppointmentsPanel
             appointments={appointments}
             counts={counts}

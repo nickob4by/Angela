@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, Eye, MapPin, Phone, X } from 'lucide-react';
+import { Calendar, Check, Copy, Eye, MapPin, Phone, X } from 'lucide-react';
 import { CLINIC_BRAND, formatPhp, formatTimeLabel } from '../../config/clinic';
 import type {
   AdminAppointment,
@@ -16,6 +16,22 @@ const STATUS_BADGE: Record<AppointmentStatus, string> = {
   rejected: 'bg-rose-100 text-rose-800',
   cancelled: 'bg-zinc-200 text-zinc-700',
 };
+
+function formatCompactDateFilter(dateFilter: string, monthFilter: string): string | null {
+  if (dateFilter) {
+    const [y, m, d] = dateFilter.split('-').map(Number);
+    if (!y || !m || !d) return dateFilter;
+    const dt = new Date(y, m - 1, d);
+    return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+  if (monthFilter) {
+    const [y, m] = monthFilter.split('-').map(Number);
+    if (!y || !m) return monthFilter;
+    const dt = new Date(y, m - 1, 1);
+    return dt.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  }
+  return null;
+}
 
 export function AppointmentsPanel({
   appointments,
@@ -47,6 +63,23 @@ export function AppointmentsPanel({
   const [viewingProof, setViewingProof] = useState<AdminAppointment | null>(null);
   const [busyId, setBusyId] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string>('');
+  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [dateMode, setDateMode] = useState<'day' | 'month'>(() => (monthFilter ? 'month' : 'day'));
+
+  const activeDateLabel = formatCompactDateFilter(dateFilter, monthFilter);
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  function toggleDatePicker() {
+    if (!showDatePicker) {
+      setDateMode(monthFilter ? 'month' : 'day');
+    }
+    setShowDatePicker((prev) => !prev);
+  }
+
+  function clearDateFilter() {
+    onDateFilter('');
+    onMonthFilter('');
+  }
 
   async function copySms(appt: AdminAppointment) {
     const statusLine =
@@ -75,40 +108,9 @@ export function AppointmentsPanel({
   }
 
   return (
-    <div className="space-y-5">
-      {/* KPI Strip (tap to filter) */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {[
-          { label: 'Today', value: counts.today, accent: 'text-[#6b3fa0]', filter: null as string | null },
-          { label: 'Pending Review', value: counts.pending, accent: 'text-amber-600', filter: 'pending' },
-          { label: 'Confirmed', value: counts.confirmed, accent: 'text-emerald-600', filter: 'confirmed' },
-          { label: 'Total Bookings', value: counts.total, accent: 'text-[#1c1824]', filter: 'all' },
-        ].map((kpi) => {
-          const isActive = kpi.filter !== null && statusFilter === kpi.filter;
-          const Tag = kpi.filter ? 'button' : 'div';
-          return (
-            <Tag
-              key={kpi.label}
-              {...(kpi.filter
-                ? { type: 'button' as const, onClick: () => onStatusFilter(kpi.filter!) }
-                : {})}
-              className={`rounded-2xl border bg-white p-4 text-left shadow-xs transition ${
-                isActive
-                  ? 'border-[#6b3fa0] ring-1 ring-[#6b3fa0]/25'
-                  : 'border-[#e6def2] hover:border-[#c8b2e5]'
-              }`}
-            >
-              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7a7188]">
-                {kpi.label}
-              </p>
-              <p className={`mt-1 text-2xl font-bold ${kpi.accent}`}>{kpi.value}</p>
-            </Tag>
-          );
-        })}
-      </div>
-
-      {/* Organized Single-Row Filters */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="space-y-3.5">
+      {/* Compact Toolbar: Status pills + Clinic + Date pill */}
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex gap-1 overflow-x-auto rounded-full bg-[#ece3f6]/80 p-1">
           {[
             { key: 'all', label: 'All', count: counts.total },
@@ -144,66 +146,120 @@ export function AppointmentsPanel({
           })}
         </div>
 
-        <div className="relative shrink-0 sm:w-52">
-          <MapPin className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#7c4fb8]" />
-          <select
-            value={clinicFilter}
-            onChange={(e) => onClinicFilter(e.target.value)}
-            aria-label="Filter by clinic"
-            className="min-h-[42px] w-full rounded-full border border-[#dfd5ee] bg-white pr-4 pl-8 text-xs font-semibold text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+        <div className="flex items-center gap-2 lg:shrink-0">
+          <div className="relative min-w-0 flex-1 lg:w-48 lg:flex-none">
+            <MapPin className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#7c4fb8]" />
+            <select
+              value={clinicFilter}
+              onChange={(e) => onClinicFilter(e.target.value)}
+              aria-label="Filter by clinic"
+              className="min-h-[40px] w-full truncate rounded-full border border-[#dfd5ee] bg-white pr-3 pl-8 text-xs font-semibold text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+            >
+              <option value="all">All Clinics</option>
+              {clinics.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div
+            className={`inline-flex min-h-[40px] shrink-0 items-center rounded-full border text-xs font-semibold transition ${
+              activeDateLabel || showDatePicker
+                ? 'border-[#6b3fa0] bg-[#f1ebf8] text-[#6b3fa0]'
+                : 'border-[#dfd5ee] bg-white text-[#4f475b] hover:border-[#c8b2e5]'
+            }`}
           >
-            <option value="all">All Clinics</option>
-            {clinics.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
+            <button
+              type="button"
+              onClick={toggleDatePicker}
+              aria-expanded={showDatePicker}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-full ${
+                activeDateLabel ? 'pr-1.5 pl-3' : 'px-3.5'
+              }`}
+            >
+              <Calendar className="h-3.5 w-3.5 shrink-0" />
+              <span>{activeDateLabel ?? 'Date'}</span>
+            </button>
+            {activeDateLabel && (
+              <button
+                type="button"
+                onClick={clearDateFilter}
+                aria-label="Clear date filter"
+                className="mr-1 inline-flex h-6 w-6 items-center justify-center rounded-full text-[#6b3fa0] hover:bg-[#e5d8f4]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Date / Month Filter Bar */}
-      <div className="grid grid-cols-1 gap-2.5 overflow-hidden rounded-2xl border border-[#e6def2] bg-white p-3 shadow-xs sm:grid-cols-[1fr_1fr_auto] sm:items-center">
-        <div className="flex min-w-0 items-center gap-2">
-          <label htmlFor="admin-date-filter" className="w-12 shrink-0 text-[11px] font-semibold text-[#5b5267]">
-            Date
-          </label>
-          <input
-            id="admin-date-filter"
-            type="date"
-            value={dateFilter}
-            onChange={(e) => onDateFilter(e.target.value)}
-            className="min-h-[40px] w-full min-w-0 flex-1 rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
-          />
-        </div>
+      {/* Collapsible compact Day / Month picker */}
+      {showDatePicker && (
+        <div className="flex flex-col gap-2 overflow-hidden rounded-2xl border border-[#e6def2] bg-white p-2.5 shadow-xs sm:flex-row sm:items-center">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div className="inline-flex rounded-full bg-[#f1ebf8] p-0.5">
+              {(['day', 'month'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setDateMode(mode)}
+                  className={`rounded-full px-3 py-1.5 text-[11px] font-semibold capitalize transition ${
+                    dateMode === mode
+                      ? 'bg-[#6b3fa0] text-white shadow-xs'
+                      : 'text-[#5b5267] hover:text-[#6b3fa0]'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDateMode('day');
+                onDateFilter(todayIso);
+                setShowDatePicker(false);
+              }}
+              className="rounded-full border border-[#dfd5ee] bg-[#faf7fc] px-3 py-1.5 text-[11px] font-semibold text-[#5b5267] hover:border-[#6b3fa0] hover:text-[#6b3fa0]"
+            >
+              Today
+            </button>
+          </div>
 
-        <div className="flex min-w-0 items-center gap-2">
-          <label htmlFor="admin-month-filter" className="w-12 shrink-0 text-[11px] font-semibold text-[#5b5267]">
-            Month
-          </label>
-          <input
-            id="admin-month-filter"
-            type="month"
-            value={monthFilter}
-            onChange={(e) => onMonthFilter(e.target.value)}
-            className="min-h-[40px] w-full min-w-0 flex-1 rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
-          />
-        </div>
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {dateMode === 'day' ? (
+              <input
+                id="admin-date-filter"
+                type="date"
+                aria-label="Filter by date"
+                value={dateFilter}
+                onChange={(e) => onDateFilter(e.target.value)}
+                className="min-h-[38px] w-full min-w-0 flex-1 rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+              />
+            ) : (
+              <input
+                id="admin-month-filter"
+                type="month"
+                aria-label="Filter by month"
+                value={monthFilter}
+                onChange={(e) => onMonthFilter(e.target.value)}
+                className="min-h-[38px] w-full min-w-0 flex-1 rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-xs font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+              />
+            )}
 
-        {(dateFilter || monthFilter) && (
-          <button
-            type="button"
-            onClick={() => {
-              onDateFilter('');
-              onMonthFilter('');
-            }}
-            className="inline-flex min-h-[38px] w-full shrink-0 items-center justify-center gap-1 rounded-full bg-[#f1ebf8] px-3.5 text-[11px] font-bold text-[#6b3fa0] hover:bg-[#e7dcf5] sm:w-auto"
-          >
-            <X className="h-3.5 w-3.5" />
-            Clear Date
-          </button>
-        )}
-      </div>
+            <button
+              type="button"
+              onClick={() => setShowDatePicker(false)}
+              className="shrink-0 rounded-full bg-[#1a1621] px-3.5 py-2 text-[11px] font-semibold text-white"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Responsive List (cards on mobile & desktop for clean thumb-friendly actions) */}
       {appointments.length === 0 ? (

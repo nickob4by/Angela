@@ -268,4 +268,116 @@ describe('Dental Appointment API', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('supports per-clinic service overrides, price snapshots, and date-first month availability', async () => {
+    const { app, dir } = await setup();
+    try {
+      const loginRes = await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      const { token } = await loginRes.json();
+
+      // Configure Downtown: custom cleaning price/deposit, disable whitening
+      const putRes = await app.request('/api/admin/clinics/clinic-downtown/services', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          services: [
+            {
+              serviceId: 'srv-cleaning',
+              isAvailable: true,
+              pricePhp: 1800,
+              depositPhp: 600,
+              durationMinutes: 45,
+            },
+            {
+              serviceId: 'srv-whitening',
+              isAvailable: false,
+              pricePhp: null,
+              depositPhp: null,
+              durationMinutes: null,
+            },
+          ],
+        }),
+      });
+      expect(putRes.status).toBe(200);
+
+      // Clinic-scoped services reflect overrides & exclusions
+      const dtServicesRes = await app.request('/api/services?clinicId=clinic-downtown');
+      const dtServicesData = await dtServicesRes.json();
+      expect(dtServicesData.services.some((s: { id: string }) => s.id === 'srv-whitening')).toBe(false);
+      const dtCleaning = dtServicesData.services.find((s: { id: string }) => s.id === 'srv-cleaning');
+      expect(dtCleaning.pricePhp).toBe(1800);
+      expect(dtCleaning.depositPhp).toBe(600);
+      expect(dtCleaning.durationMinutes).toBe(45);
+
+      // Global catalog exposes price range across active clinics
+      const allServicesRes = await app.request('/api/services');
+      const allServicesData = await allServicesRes.json();
+      const globalCleaning = allServicesData.services.find((s: { id: string }) => s.id === 'srv-cleaning');
+      expect(globalCleaning.minPricePhp).toBe(1500);
+      expect(globalCleaning.maxPricePhp).toBe(1800);
+
+      // Booking an unavailable service at Downtown fails with 400
+      const unavailRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({ serviceId: 'srv-whitening' }),
+      });
+      expect(unavailRes.status).toBe(400);
+
+      // Booking cleaning at Downtown snapshots the 1800 / 600 override
+      const bookRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({ serviceId: 'srv-cleaning', startTime: '10:00' }),
+      });
+      expect(bookRes.status).toBe(201);
+      const bookData = await bookRes.json();
+      expect(bookData.appointment.depositPhp).toBe(600);
+
+      // Changing Downtown cleaning price later must NOT rewrite existing appointment snapshot
+      await app.request('/api/admin/clinics/clinic-downtown/services', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          services: [
+            {
+              serviceId: 'srv-cleaning',
+              isAvailable: true,
+              pricePhp: 2500,
+              depositPhp: 900,
+              durationMinutes: 45,
+            },
+          ],
+        }),
+      });
+
+      const listRes = await app.request('/api/admin/appointments', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const listData = await listRes.json();
+      expect(listData.appointments[0].pricePhp).toBe(1800);
+      expect(listData.appointments[0].depositPhp).toBe(600);
+
+      // Date-first all-clinics month availability returns clinicIds per day
+      const monthRes = await app.request('/api/availability/month?month=2026-12');
+      expect(monthRes.status).toBe(200);
+      const monthData = await monthRes.json();
+      const mon21 = monthData.days.find((d: { date: string }) => d.date === '2026-12-21');
+      const tue22 = monthData.days.find((d: { date: string }) => d.date === '2026-12-22');
+      expect(mon21.clinicIds).toContain('clinic-downtown');
+      expect(mon21.clinicIds).not.toContain('clinic-north');
+      expect(tue22.clinicIds).toContain('clinic-north');
+      expect(tue22.clinicIds).not.toContain('clinic-downtown');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

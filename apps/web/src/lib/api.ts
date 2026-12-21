@@ -6,6 +6,7 @@ import type {
   BlockedDate,
   BookingConfirmation,
   Clinic,
+  ClinicServiceConfig,
   DaySummary,
   Service,
   TimeSlot,
@@ -50,16 +51,21 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getClinics: () => fetchJson<{ clinics: Clinic[] }>('/api/clinics'),
-  getServices: () => fetchJson<{ services: Service[] }>('/api/services'),
+  getServices: (clinicId?: string) =>
+    fetchJson<{ services: Service[] }>(
+      clinicId ? `/api/services?clinicId=${encodeURIComponent(clinicId)}` : '/api/services',
+    ),
   getAvailability: (clinicId: string, date: string, serviceId?: string) =>
     fetchJson<{ clinicId: string; date: string; slots: TimeSlot[] }>(
       `/api/availability?clinicId=${encodeURIComponent(clinicId)}&date=${encodeURIComponent(date)}${
         serviceId ? `&serviceId=${encodeURIComponent(serviceId)}` : ''
       }`,
     ),
-  getMonthAvailability: (clinicId: string, month: string) =>
+  getMonthAvailability: (clinicId: string | null, month: string) =>
     fetchJson<{ clinicId: string; month: string; days: DaySummary[] }>(
-      `/api/availability/month?clinicId=${encodeURIComponent(clinicId)}&month=${encodeURIComponent(month)}`,
+      `/api/availability/month?month=${encodeURIComponent(month)}${
+        clinicId && clinicId !== 'all' ? `&clinicId=${encodeURIComponent(clinicId)}` : ''
+      }`,
     ),
   createAppointment: (form: FormData) =>
     fetchJson<{ appointment: BookingConfirmation }>('/api/appointments', {
@@ -145,6 +151,25 @@ export const api = {
       method: 'DELETE',
     }),
   getAdminServices: () => fetchJson<{ services: Service[] }>('/api/admin/services'),
+  getAdminClinicServices: (clinicId: string) =>
+    fetchJson<{ services: ClinicServiceConfig[] }>(
+      `/api/admin/clinics/${encodeURIComponent(clinicId)}/services`,
+    ),
+  saveAdminClinicServices: (
+    clinicId: string,
+    services: Array<{
+      serviceId: string;
+      isAvailable: boolean;
+      pricePhp: number | null;
+      depositPhp: number | null;
+      durationMinutes: number | null;
+    }>,
+  ) =>
+    fetchJson<{ ok: boolean }>(`/api/admin/clinics/${encodeURIComponent(clinicId)}/services`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ services }),
+    }),
   createService: (payload: Omit<Service, 'id'>) =>
     fetchJson<Service>('/api/admin/services', {
       method: 'POST',

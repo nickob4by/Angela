@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowRight, CalendarCheck2, CheckCircle2, Clock, X } from 'lucide-react';
+import { ArrowRight, CalendarCheck2, CheckCircle2, Clock, MapPin, X } from 'lucide-react';
 import { formatPhp } from '../config/clinic';
 import type { Service } from '../types';
+
+function formatClinicAvailability(service: Service): string {
+  const pricing = service.clinicPricing;
+  if (!pricing || pricing.length === 0) return 'Select clinic to view';
+  if (pricing.length === 1) return pricing[0].clinicName;
+  return `${pricing.length} clinics`;
+}
 
 export function ServicesSection({
   services,
@@ -21,11 +28,19 @@ export function ServicesSection({
     const prevHtml = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
     document.documentElement.style.overflow = 'hidden';
-    return () => {
+    const visibleServices = services.filter(
+    (s) => !s.clinicPricing || s.clinicPricing.length > 0,
+  );
+
+  return () => {
       document.body.style.overflow = prevBody;
       document.documentElement.style.overflow = prevHtml;
     };
   }, [detailService]);
+
+  const visibleServices = services.filter(
+    (s) => !s.clinicPricing || s.clinicPricing.length > 0,
+  );
 
   return (
     <section id="services" className="bg-[#f1ebf8]/65 px-5 py-16 text-[#1a1621] sm:px-6 sm:py-24">
@@ -44,14 +59,18 @@ export function ServicesSection({
             Services tailored to a healthier, brighter smile.
           </h2>
           <p className="mt-3 text-[15px] text-[#5b5267]">
-            Tap any service to view full details, duration, and deposit info.
+            Tap any treatment to view full details, clinic availability, and booking options.
           </p>
         </motion.div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {services.map((service, idx) => {
+          {visibleServices.map((service, idx) => {
             const isSelected = service.id === selectedServiceId;
-            return (
+            const visibleServices = services.filter(
+    (s) => !s.clinicPricing || s.clinicPricing.length > 0,
+  );
+
+  return (
               <motion.button
                 key={service.id}
                 type="button"
@@ -68,13 +87,10 @@ export function ServicesSection({
                 }`}
               >
                 <div>
-                  <div className="flex items-center justify-between gap-2">
+                  <div>
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#f1ebf8] px-2.5 py-1 text-[11px] font-medium text-[#603890]">
                       <Clock className="h-3 w-3" />
                       {service.durationMinutes} min
-                    </span>
-                    <span className="text-sm font-bold text-[#482770]">
-                      {formatPhp(service.pricePhp)}
                     </span>
                   </div>
 
@@ -86,9 +102,12 @@ export function ServicesSection({
                   </p>
                 </div>
 
-                <div className="mt-5 flex items-center justify-between border-t border-[#eee8f6] pt-3.5 text-xs font-medium text-[#603890]">
-                  <span>Deposit: {formatPhp(service.depositPhp)}</span>
-                  <span className="inline-flex items-center gap-1 font-semibold">
+                <div className="mt-5 flex items-center justify-between gap-2 border-t border-[#eee8f6] pt-3.5 text-xs font-medium text-[#603890]">
+                  <span className="inline-flex min-w-0 items-center gap-1 truncate text-[#5b5267]">
+                    <MapPin className="h-3.5 w-3.5 shrink-0 text-[#7c4fb8]" />
+                    <span className="truncate">{formatClinicAvailability(service)}</span>
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1 font-semibold">
                     View Details
                     <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                   </span>
@@ -147,23 +166,39 @@ export function ServicesSection({
                   {detailService.description}
                 </p>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-2xl bg-[#faf7fc] p-4 ring-1 ring-[#e8e0f3]">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#756b84]">
-                      Estimated Rate
+                <div className="space-y-2 rounded-2xl bg-[#faf7fc] p-4 ring-1 ring-[#e8e0f3]">
+                  <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#6b3fa0]">
+                    Rates by Clinic
+                  </p>
+                  {detailService.clinicPricing && detailService.clinicPricing.length > 0 ? (
+                    <div className="divide-y divide-[#e8e0f3]">
+                      {detailService.clinicPricing.map((cp) => (
+                        <div
+                          key={cp.clinicId}
+                          className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-0.5"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <MapPin className="h-3.5 w-3.5 shrink-0 text-[#7c4fb8]" />
+                            <span className="truncate text-sm font-semibold text-[#1c1824]">
+                              {cp.clinicName}
+                            </span>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <p className="text-sm font-bold text-[#1c1824]">
+                              {cp.pricePhp > 0 ? formatPhp(cp.pricePhp) : 'Ask clinic'}
+                            </p>
+                            <p className="text-[11px] font-medium text-[#6b3fa0]">
+                              {cp.depositPhp > 0 ? `Deposit ${formatPhp(cp.depositPhp)}` : 'No deposit set'}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#675f73]">
+                      Exact pricing and deposit are shown after you pick a date and clinic.
                     </p>
-                    <p className="mt-1 text-xl font-bold text-[#1c1824]">
-                      {formatPhp(detailService.pricePhp)}
-                    </p>
-                  </div>
-                  <div className="rounded-2xl bg-[#f4eefb] p-4 ring-1 ring-[#dfd3f2]">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6b3fa0]">
-                      Deposit to Hold
-                    </p>
-                    <p className="mt-1 text-xl font-bold text-[#4e2a79]">
-                      {formatPhp(detailService.depositPhp)}
-                    </p>
-                  </div>
+                  )}
                 </div>
 
                 <div className="space-y-2.5 rounded-2xl border border-[#ece5f5] p-4">

@@ -38,8 +38,8 @@ const MONTH_LABELS = [
 ];
 
 const STEPS = [
-  { num: 1, label: 'Clinic & Service' },
-  { num: 2, label: 'Date & Time' },
+  { num: 1, label: 'Date & Clinic' },
+  { num: 2, label: 'Service & Time' },
   { num: 3, label: 'Details & Pay' },
 ] as const;
 
@@ -60,6 +60,8 @@ export function BookingSection({
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   const [selectedClinicId, setSelectedClinicId] = useState<string>('');
+  const [clinicServices, setClinicServices] = useState<Service[]>([]);
+  const [loadingClinicServices, setLoadingClinicServices] = useState(false);
   const [viewMonth, setViewMonth] = useState<Date>(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -91,12 +93,6 @@ export function BookingSection({
   }, []);
 
   useEffect(() => {
-    if (!selectedClinicId && clinics.length > 0) {
-      setSelectedClinicId(clinics[0].id);
-    }
-  }, [clinics, selectedClinicId]);
-
-  useEffect(() => {
     if (openRequestKey && openRequestKey > 0) {
       setConfirmation(null);
       setStep(1);
@@ -105,29 +101,95 @@ export function BookingSection({
     }
   }, [openRequestKey]);
 
+  const dayMap = useMemo(() => {
+    const m = new Map<string, DaySummary>();
+    for (const d of monthDays) m.set(d.date, d);
+    return m;
+  }, [monthDays]);
+
+  const availableClinicsForDate = useMemo(() => {
+    if (!selectedDate) return [];
+    const summary = dayMap.get(selectedDate);
+    if (!summary || !summary.clinicIds) return [];
+    const openSet = new Set(summary.clinicIds);
+    return clinics.filter((c) => openSet.has(c.id));
+  }, [selectedDate, dayMap, clinics]);
+
+  // Keep selectedClinicId valid for the picked date (auto-select if only 1 clinic is open)
+  useEffect(() => {
+    if (!selectedDate) {
+      if (selectedClinicId) setSelectedClinicId('');
+      return;
+    }
+    if (availableClinicsForDate.length === 0) {
+      if (selectedClinicId) setSelectedClinicId('');
+      return;
+    }
+    const stillValid = availableClinicsForDate.some((c) => c.id === selectedClinicId);
+    if (!stillValid) {
+      setSelectedClinicId(availableClinicsForDate[0].id);
+      setSelectedTime('');
+    }
+  }, [selectedDate, availableClinicsForDate, selectedClinicId]);
+
   const selectedClinic = clinics.find((c) => c.id === selectedClinicId) ?? null;
-  const selectedService = services.find((s) => s.id === selectedServiceId) ?? services[0] ?? null;
+
+  // Load clinic-specific services & pricing whenever clinic changes
+  useEffect(() => {
+    if (!selectedClinicId) {
+      setClinicServices([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingClinicServices(true);
+    api
+      .getServices(selectedClinicId)
+      .then((res) => {
+        if (cancelled) return;
+        setClinicServices(res.services);
+      })
+      .catch(() => {
+        if (!cancelled) setClinicServices([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingClinicServices(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedClinicId]);
+
+  // Keep selectedServiceId valid for the active clinic's offered services
+  useEffect(() => {
+    if (clinicServices.length === 0) return;
+    if (!clinicServices.some((s) => s.id === selectedServiceId)) {
+      onSelectService(clinicServices[0].id);
+    }
+  }, [clinicServices, selectedServiceId, onSelectService]);
+
+  const activeServices = selectedClinicId ? clinicServices : services;
+  const selectedService =
+    activeServices.find((s) => s.id === selectedServiceId) ?? activeServices[0] ?? null;
 
   const monthStr = toMonthStr(viewMonth);
 
   const loadMonth = useCallback(async () => {
-    if (!selectedClinicId) return;
     setLoadingMonth(true);
     try {
-      const res = await api.getMonthAvailability(selectedClinicId, monthStr);
+      const res = await api.getMonthAvailability(null, monthStr);
       setMonthDays(res.days);
     } catch {
       setMonthDays([]);
     } finally {
       setLoadingMonth(false);
     }
-  }, [selectedClinicId, monthStr]);
+  }, [monthStr]);
 
   useEffect(() => {
     loadMonth();
   }, [loadMonth]);
 
-  // Auto-select the first upcoming open day when month data loads & nothing is selected
+  // Auto-select the first upcoming open day across all clinics when month loads
   useEffect(() => {
     if (selectedDate || monthDays.length === 0) return;
     const firstOpen = monthDays.find((d) => d.date >= todayStr && d.status === 'open');
@@ -175,20 +237,19 @@ export function BookingSection({
     };
   }, [modalOpen]);
 
-  const dayMap = useMemo(() => {
-    const m = new Map<string, DaySummary>();
-    for (const d of monthDays) m.set(d.date, d);
-    return m;
-  }, [monthDays]);
-
   const firstDayOffset = viewMonth.getDay();
   const daysInMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth() + 1, 0).getDate();
 
-  function handleClinicChange(clinicId: string) {
-    setSelectedClinicId(clinicId);
-    setSelectedDate('');
+  function handleDateSelect(dateStr: string) {
+    setSelectedDate(dateStr);
     setSelectedTime('');
     setSlots([]);
+    setError('');
+  }
+
+  function handleClinicChange(clinicId: string) {
+    setSelectedClinicId(clinicId);
+    setSelectedTime('');
     setError('');
   }
 
@@ -196,7 +257,7 @@ export function BookingSection({
     setSelectedTime(time);
     setConfirmation(null);
     setError('');
-    setStep(3);
+    setStep(selectedService && activeServices.length > 0 ? 3 : 2);
     setModalOpen(true);
   }
 
@@ -281,7 +342,7 @@ export function BookingSection({
     <div>
       <div className="flex items-center justify-between">
         <span className="text-xs font-semibold text-[#655d73]">
-          {selectedClinic?.name ?? 'Select a clinic'}
+          All Open Clinic Dates
         </span>
         <div className="flex items-center gap-1">
           <button
@@ -341,10 +402,7 @@ export function BookingSection({
               key={dateStr}
               type="button"
               disabled={disabled}
-              onClick={() => {
-                setSelectedDate(dateStr);
-                setSelectedTime('');
-              }}
+              onClick={() => handleDateSelect(dateStr)}
               className={`relative flex flex-col items-center justify-center rounded-xl font-semibold transition ${
                 compact ? 'min-h-[40px] text-xs' : 'min-h-[44px] text-sm'
               } ${
@@ -398,96 +456,121 @@ export function BookingSection({
             Available Schedules
           </p>
           <h2 className="mt-2 font-display text-4xl font-semibold leading-tight text-[#1c1824] sm:text-5xl">
-            Check Open Dates & Times
+            Check Open Dates &amp; Clinics
           </h2>
           <p className="mx-auto mt-3 max-w-lg text-[15px] text-[#5c5369]">
-            Browse real-time availability by clinic below. Tap any open time slot to launch the 3-step booking pop-up.
+            Pick your preferred date first to see which clinic is open, then choose a time slot to book.
           </p>
         </motion.div>
 
-        {/* Single-Row Segmented Clinic Switcher */}
-        <div
-          className={`mx-auto mb-5 max-w-md rounded-full bg-[#ece3f6]/80 p-1 ${
-            clinics.length <= 2 ? 'grid grid-cols-2 gap-1' : 'flex gap-1 overflow-x-auto'
-          }`}
-        >
-          {clinics.map((clinic) => {
-            const active = clinic.id === selectedClinicId;
-            return (
-              <button
-                key={clinic.id}
-                type="button"
-                onClick={() => handleClinicChange(clinic.id)}
-                className={`inline-flex min-h-[42px] min-w-0 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold transition ${
-                  clinics.length > 2 ? 'shrink-0 whitespace-nowrap' : ''
-                } ${
-                  active
-                    ? 'bg-[#6b3fa0] text-white shadow-sm'
-                    : 'text-[#4f475b] hover:text-[#6b3fa0]'
-                }`}
-              >
-                <MapPin className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{clinic.name}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Inline Calendar Card for Immediate Schedule Visibility */}
+        {/* Inline Calendar Card — Date First */}
         <div className="rounded-3xl border border-[#e6def2] bg-white p-5 shadow-xs sm:p-7">
           <div className="grid gap-6 lg:grid-cols-12">
             <div className="lg:col-span-7">{calendarGrid(false)}</div>
 
-            <div className="lg:col-span-5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#4f475b]">
-                <CalendarDays className="h-4 w-4 text-[#7c4fb8]" />
-                <span>{selectedDate ? `Slots for ${selectedDate}` : 'Select an open date'}</span>
+            <div className="space-y-4 lg:col-span-5">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#4f475b]">
+                  <MapPin className="h-4 w-4 text-[#7c4fb8]" />
+                  <span>
+                    {selectedDate
+                      ? `Available clinics on ${selectedDate}`
+                      : 'Select an open date'}
+                  </span>
+                </div>
+
+                {!selectedDate ? (
+                  <div className="mt-2.5 rounded-2xl border border-dashed border-[#ddd3eb] bg-[#faf7fc] p-5 text-center text-sm text-[#766d84]">
+                    Tap any highlighted day on the calendar to see available clinics and times.
+                  </div>
+                ) : availableClinicsForDate.length === 0 ? (
+                  <div className="mt-2.5 rounded-2xl bg-[#faf7fc] p-5 text-center text-sm text-[#766d84]">
+                    No clinics have open slots on this date. Try another highlighted day.
+                  </div>
+                ) : (
+                  <div className="mt-2.5 space-y-2">
+                    {availableClinicsForDate.map((clinic) => {
+                      const active = clinic.id === selectedClinicId;
+                      return (
+                        <button
+                          key={clinic.id}
+                          type="button"
+                          onClick={() => handleClinicChange(clinic.id)}
+                          className={`flex w-full items-start gap-2.5 rounded-2xl border p-3 text-left transition ${
+                            active
+                              ? 'border-[#6b3fa0] bg-[#f5effc] ring-1 ring-[#6b3fa0]'
+                              : 'border-[#e6def2] bg-white hover:border-[#b99ae0]'
+                          }`}
+                        >
+                          <MapPin
+                            className={`mt-0.5 h-4 w-4 shrink-0 ${
+                              active ? 'text-[#6b3fa0]' : 'text-[#8c8299]'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-[#1c1824]">
+                              {clinic.name}
+                            </p>
+                            <p className="mt-0.5 truncate text-[11px] text-[#655d73]">
+                              {clinic.rules ? summarizeOpenDays(clinic.rules) : clinic.address}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
-              {!selectedDate ? (
-                <div className="mt-3 rounded-2xl border border-dashed border-[#ddd3eb] bg-[#faf7fc] p-6 text-center text-sm text-[#766d84]">
-                  Tap any highlighted day on the calendar to see open times and book.
-                </div>
-              ) : loadingSlots ? (
-                <div className="mt-6 flex items-center justify-center gap-2 text-sm text-[#655d73]">
-                  <Loader2 className="h-4 w-4 animate-spin" /> Loading schedules...
-                </div>
-              ) : slots.length === 0 ? (
-                <div className="mt-3 rounded-2xl bg-[#faf7fc] p-6 text-center text-sm text-[#766d84]">
-                  No clinic hours scheduled for this date.
-                </div>
-              ) : (
-                <div
-                  data-lenis-prevent
-                  className="mt-3 grid max-h-[290px] grid-cols-2 gap-2.5 overflow-y-auto overscroll-contain pr-1 sm:grid-cols-3 lg:grid-cols-2"
-                >
-                  {slots.map((slot) => {
-                    const isOpen = slot.status === 'open';
-                    return (
-                      <button
-                        key={slot.time}
-                        type="button"
-                        disabled={!isOpen}
-                        onClick={() => handleBookFromSlot(slot.time)}
-                        className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl border px-2 py-2 text-center transition ${
-                          isOpen
-                            ? 'border-[#dfd5ee] bg-white text-[#1c1824] hover:border-[#6b3fa0] hover:bg-[#f5effc]'
-                            : 'cursor-not-allowed border-[#eee8f5] bg-[#f5f3f7] text-[#9a90a8]'
-                        }`}
-                      >
-                        <span className="text-sm font-semibold">{slot.label}</span>
-                        <span className="text-[10px] font-semibold uppercase tracking-wide text-[#7c4fb8]">
-                          {isOpen
-                            ? 'Tap to Book'
-                            : slot.status === 'pending'
-                              ? 'Pending'
-                              : slot.status === 'confirmed'
-                                ? 'Booked'
-                                : 'Blocked'}
-                        </span>
-                      </button>
-                    );
-                  })}
+              {selectedDate && selectedClinic && (
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#4f475b]">
+                    <CalendarDays className="h-4 w-4 text-[#7c4fb8]" />
+                    <span>Open times at {selectedClinic.name}</span>
+                  </div>
+
+                  {loadingSlots ? (
+                    <div className="mt-4 flex items-center justify-center gap-2 text-sm text-[#655d73]">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Loading schedules...
+                    </div>
+                  ) : slots.length === 0 ? (
+                    <div className="mt-2.5 rounded-2xl bg-[#faf7fc] p-5 text-center text-sm text-[#766d84]">
+                      No clinic hours scheduled for this date.
+                    </div>
+                  ) : (
+                    <div
+                      data-lenis-prevent
+                      className="mt-2.5 grid max-h-[240px] grid-cols-2 gap-2 overflow-y-auto overscroll-contain pr-1 sm:grid-cols-3 lg:grid-cols-2"
+                    >
+                      {slots.map((slot) => {
+                        const isOpen = slot.status === 'open';
+                        return (
+                          <button
+                            key={slot.time}
+                            type="button"
+                            disabled={!isOpen}
+                            onClick={() => handleBookFromSlot(slot.time)}
+                            className={`flex min-h-[46px] flex-col items-center justify-center rounded-xl border px-2 py-1.5 text-center transition ${
+                              isOpen
+                                ? 'border-[#dfd5ee] bg-white text-[#1c1824] hover:border-[#6b3fa0] hover:bg-[#f5effc]'
+                                : 'cursor-not-allowed border-[#eee8f5] bg-[#f5f3f7] text-[#9a90a8]'
+                            }`}
+                          >
+                            <span className="text-sm font-semibold">{slot.label}</span>
+                            <span className="text-[10px] font-semibold uppercase tracking-wide text-[#7c4fb8]">
+                              {isOpen
+                                ? 'Tap to Book'
+                                : slot.status === 'pending'
+                                  ? 'Pending'
+                                  : slot.status === 'confirmed'
+                                    ? 'Booked'
+                                    : 'Blocked'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -529,9 +612,9 @@ export function BookingSection({
                     {confirmation
                       ? 'Slot Reserved'
                       : step === 1
-                        ? 'Choose Clinic & Service'
+                        ? 'Choose Date & Clinic'
                         : step === 2
-                          ? 'Pick Date & Time'
+                          ? 'Pick Service & Time'
                           : 'Details & Payment Proof'}
                   </h3>
                 </div>
@@ -620,69 +703,65 @@ export function BookingSection({
                       transition={{ duration: 0.2 }}
                       className="space-y-4"
                     >
-                      <div className="space-y-2.5">
-                        <p className="text-xs font-semibold text-[#4f475b]">Clinic Location</p>
-                        {clinics.map((clinic) => {
-                          const active = clinic.id === selectedClinicId;
-                          return (
-                            <button
-                              key={clinic.id}
-                              type="button"
-                              onClick={() => handleClinicChange(clinic.id)}
-                              className={`w-full rounded-2xl border p-4 text-left transition ${
-                                active
-                                  ? 'border-[#6b3fa0] bg-[#f5effc] ring-1 ring-[#6b3fa0]'
-                                  : 'border-[#e6def2] bg-white hover:border-[#b99ae0]'
-                              }`}
-                            >
-                              <div className="flex items-start gap-2.5">
-                                <MapPin
-                                  className={`mt-0.5 h-4 w-4 shrink-0 ${
-                                    active ? 'text-[#6b3fa0]' : 'text-[#8c8299]'
-                                  }`}
-                                />
-                                <div>
-                                  <p className="text-sm font-semibold text-[#1c1824]">
-                                    {clinic.name}
-                                  </p>
-                                  <p className="mt-0.5 text-xs text-[#655d73]">
-                                    {clinic.rules ? summarizeOpenDays(clinic.rules) : clinic.address}
-                                  </p>
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
+                      {calendarGrid(true)}
 
-                      <div>
-                        <label
-                          htmlFor="modal-service-select"
-                          className="block text-xs font-semibold text-[#4f475b]"
-                        >
-                          Treatment / Service
-                        </label>
-                        <select
-                          id="modal-service-select"
-                          value={selectedService?.id ?? ''}
-                          onChange={(e) => onSelectService(e.target.value)}
-                          className="mt-1.5 min-h-[48px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3.5 text-sm font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
-                        >
-                          {services.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name} — {formatPhp(s.pricePhp)} (Deposit {formatPhp(s.depositPhp)})
-                            </option>
-                          ))}
-                        </select>
+                      <div className="space-y-2">
+                        <p className="text-xs font-semibold text-[#4f475b]">
+                          {selectedDate
+                            ? `Available clinics on ${selectedDate}`
+                            : 'Select an open date above first'}
+                        </p>
+
+                        {!selectedDate ? (
+                          <div className="rounded-2xl border border-dashed border-[#ddd3eb] bg-[#faf7fc] p-4 text-center text-xs text-[#766d84]">
+                            Pick a highlighted date on the calendar to view available clinics.
+                          </div>
+                        ) : availableClinicsForDate.length === 0 ? (
+                          <div className="rounded-2xl bg-[#faf7fc] p-4 text-center text-xs text-[#766d84]">
+                            No clinics are open on this date. Please choose another day.
+                          </div>
+                        ) : (
+                          availableClinicsForDate.map((clinic) => {
+                            const active = clinic.id === selectedClinicId;
+                            return (
+                              <button
+                                key={clinic.id}
+                                type="button"
+                                onClick={() => handleClinicChange(clinic.id)}
+                                className={`w-full rounded-2xl border p-3.5 text-left transition ${
+                                  active
+                                    ? 'border-[#6b3fa0] bg-[#f5effc] ring-1 ring-[#6b3fa0]'
+                                    : 'border-[#e6def2] bg-white hover:border-[#b99ae0]'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2.5">
+                                  <MapPin
+                                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                                      active ? 'text-[#6b3fa0]' : 'text-[#8c8299]'
+                                    }`}
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-semibold text-[#1c1824]">
+                                      {clinic.name}
+                                    </p>
+                                    <p className="mt-0.5 text-xs text-[#655d73]">
+                                      {clinic.rules ? summarizeOpenDays(clinic.rules) : clinic.address}
+                                    </p>
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })
+                        )}
                       </div>
 
                       <button
                         type="button"
-                        disabled={!selectedClinicId || !selectedService}
+                        disabled={!selectedDate || !selectedClinicId}
                         onClick={() => setStep(2)}
                         className="mt-2 flex min-h-[50px] w-full items-center justify-center gap-2 rounded-full bg-[#6b3fa0] px-6 text-sm font-bold text-white shadow-md shadow-[#6b3fa0]/20 transition hover:bg-[#5c348c] disabled:opacity-50"
                       >
-                        <span>Next: Choose Date & Time</span>
+                        <span>Next: Service &amp; Time</span>
                         <ArrowRight className="h-4 w-4" />
                       </button>
                     </motion.div>
@@ -695,13 +774,52 @@ export function BookingSection({
                       transition={{ duration: 0.2 }}
                       className="space-y-4"
                     >
-                      {calendarGrid(true)}
+                      <div className="rounded-2xl border border-[#e3d7f5] bg-[#f5effc] px-3.5 py-2.5 text-xs text-[#35264a]">
+                        <p className="font-bold text-[#1c1824]">
+                          {selectedDate} · {selectedClinic?.name}
+                        </p>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="modal-service-select"
+                          className="block text-xs font-semibold text-[#4f475b]"
+                        >
+                          Treatment / Service at {selectedClinic?.name}
+                        </label>
+                        {loadingClinicServices ? (
+                          <div className="mt-1.5 flex min-h-[48px] items-center gap-2 rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3.5 text-xs text-[#655d73]">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6b3fa0]" />
+                            Loading clinic pricing...
+                          </div>
+                        ) : activeServices.length === 0 ? (
+                          <div className="mt-1.5 rounded-xl border border-dashed border-[#ddd3eb] bg-[#faf7fc] p-3.5 text-xs text-[#766d84]">
+                            No services are currently offered at this clinic. Try choosing another clinic.
+                          </div>
+                        ) : (
+                          <select
+                            id="modal-service-select"
+                            value={selectedService?.id ?? ''}
+                            onChange={(e) => {
+                              onSelectService(e.target.value);
+                              setSelectedTime('');
+                            }}
+                            className="mt-1.5 min-h-[48px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3.5 text-sm font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+                          >
+                            {activeServices.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name} — {formatPhp(s.pricePhp)} (Deposit {formatPhp(s.depositPhp)})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
 
                       <div>
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-[#4f475b]">
                           <CalendarDays className="h-3.5 w-3.5 text-[#7c4fb8]" />
                           <span>
-                            {selectedDate ? `Tap a time for ${selectedDate}` : 'Select an open day above'}
+                            {selectedDate ? `Tap a time for ${selectedDate}` : 'Select an open day'}
                           </span>
                         </div>
 
@@ -712,7 +830,7 @@ export function BookingSection({
                         ) : selectedDate && slots.length > 0 ? (
                           <div
                             data-lenis-prevent
-                            className="mt-2.5 grid max-h-[220px] grid-cols-2 gap-2 overflow-y-auto overscroll-contain pr-1 sm:grid-cols-3"
+                            className="mt-2.5 grid max-h-[240px] grid-cols-2 gap-2 overflow-y-auto overscroll-contain pr-1 sm:grid-cols-3"
                           >
                             {slots.map((slot) => {
                               const isOpen = slot.status === 'open';
@@ -720,7 +838,7 @@ export function BookingSection({
                                 <button
                                   key={slot.time}
                                   type="button"
-                                  disabled={!isOpen}
+                                  disabled={!isOpen || !selectedService}
                                   onClick={() => {
                                     setSelectedTime(slot.time);
                                     setError('');
@@ -746,7 +864,11 @@ export function BookingSection({
                               );
                             })}
                           </div>
-                        ) : null}
+                        ) : (
+                          <p className="mt-3 rounded-xl bg-[#faf7fc] p-4 text-center text-xs text-[#766d84]">
+                            No open time slots for this service duration on {selectedDate}.
+                          </p>
+                        )}
                       </div>
 
                       {error && (
@@ -761,7 +883,7 @@ export function BookingSection({
                         onClick={() => setStep(1)}
                         className="inline-flex min-h-[42px] items-center gap-1.5 text-xs font-semibold text-[#5b5369] hover:text-[#6b3fa0]"
                       >
-                        <ArrowLeft className="h-3.5 w-3.5" /> Back to Clinic & Service
+                        <ArrowLeft className="h-3.5 w-3.5" /> Back to Date &amp; Clinic
                       </button>
                     </motion.div>
                   ) : (
@@ -815,7 +937,7 @@ export function BookingSection({
                                   transition={{ duration: 0.16 }}
                                   className="mt-1.5 space-y-1.5 rounded-xl border border-[#e0d4f2] bg-white p-1.5 shadow-sm"
                                 >
-                                  {services.map((s) => {
+                                  {activeServices.map((s) => {
                                     const active = s.id === selectedService?.id;
                                     return (
                                       <button

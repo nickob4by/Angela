@@ -1,7 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Clock, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
-import { formatPhp } from '../../config/clinic';
 import { api } from '../../lib/api';
 import type { Service } from '../../types';
 
@@ -9,8 +8,8 @@ const EMPTY_SERVICE = {
   name: '',
   description: '',
   durationMinutes: 60,
-  pricePhp: 1500,
-  depositPhp: 500,
+  pricePhp: 0,
+  depositPhp: 0,
   isActive: true,
   sortOrder: 0,
 };
@@ -102,7 +101,7 @@ export function ServicesPanel({
             Dental Services
           </h2>
           <p className="text-xs text-[#675f73]">
-            Tap edit on any service to update pricing, deposit, or description.
+            Manage treatment names, descriptions, and durations. Set pricing inside Clinics → Services &amp; Pricing.
           </p>
         </div>
 
@@ -138,11 +137,8 @@ export function ServicesPanel({
                   {s.isActive ? 'Active' : 'Hidden'}
                 </span>
               </div>
-              <p className="mt-1 text-xs font-semibold text-[#6b3fa0]">
-                {formatPhp(s.pricePhp)} · Deposit {formatPhp(s.depositPhp)}
-              </p>
               <p className="mt-1 line-clamp-2 text-xs text-[#675f73]">{s.description}</p>
-              <p className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-[#8a8098]">
+              <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#f1ebf8] px-2.5 py-0.5 text-[11px] font-semibold text-[#6b3fa0]">
                 <Clock className="h-3 w-3" /> {s.durationMinutes} min
               </p>
             </div>
@@ -243,46 +239,20 @@ export function ServicesPanel({
                   />
                 </div>
 
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#4f475b]">
-                      Price (PHP)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={form.pricePhp}
-                      onChange={(e) => setForm({ ...form, pricePhp: Number(e.target.value) })}
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-sm focus:border-[#6b3fa0] focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#4f475b]">
-                      Deposit (PHP)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={form.depositPhp}
-                      onChange={(e) => setForm({ ...form, depositPhp: Number(e.target.value) })}
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-sm focus:border-[#6b3fa0] focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#4f475b]">
-                      Minutes
-                    </label>
-                    <input
-                      type="number"
-                      min={15}
-                      max={240}
-                      value={form.durationMinutes}
-                      onChange={(e) =>
-                        setForm({ ...form, durationMinutes: Number(e.target.value) })
-                      }
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-2.5 text-sm focus:border-[#6b3fa0] focus:outline-none"
-                    />
-                  </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#4f475b]">
+                    Duration (Minutes)
+                  </label>
+                  <input
+                    type="number"
+                    min={15}
+                    max={240}
+                    value={form.durationMinutes}
+                    onChange={(e) =>
+                      setForm({ ...form, durationMinutes: Number(e.target.value) })
+                    }
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3 text-sm focus:border-[#6b3fa0] focus:outline-none sm:w-44"
+                  />
                 </div>
 
                 <label className="flex items-center gap-2 text-sm text-[#3c3349]">
