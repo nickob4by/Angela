@@ -1,6 +1,17 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CalendarOff, Loader2, MapPin, Plus, Save, Trash2, X } from 'lucide-react';
+import {
+  CalendarOff,
+  Check,
+  ChevronDown,
+  Loader2,
+  MapPin,
+  Plus,
+  Save,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { FULL_DAY_NAMES } from '../../config/clinic';
 import { api } from '../../lib/api';
 import type { AvailabilityRule, BlockedDate, Clinic } from '../../types';
@@ -12,6 +23,11 @@ export function SchedulePanel({ clinics }: { clinics: Clinic[] }) {
   const [blockedDates, setBlockedDates] = useState<BlockedDate[]>([]);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState('');
+
+  // Adaptive clinic switcher dropdown state (used when > 6 clinics)
+  const [clinicMenuOpen, setClinicMenuOpen] = useState(false);
+  const [clinicSearch, setClinicSearch] = useState('');
+  const clinicMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Block date pop-up modal state
   const [blockModalOpen, setBlockModalOpen] = useState(false);
@@ -25,11 +41,46 @@ export function SchedulePanel({ clinics }: { clinics: Clinic[] }) {
   const [deletingBlock, setDeletingBlock] = useState(false);
   const [deleteBlockError, setDeleteBlockError] = useState('');
 
+  const selectedClinic = useMemo(
+    () => clinics.find((c) => c.id === selectedClinicId) ?? null,
+    [clinics, selectedClinicId],
+  );
+
+  const filteredClinics = useMemo(() => {
+    const q = clinicSearch.trim().toLowerCase();
+    if (!q) return clinics;
+    return clinics.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.address.toLowerCase().includes(q),
+    );
+  }, [clinics, clinicSearch]);
+
   useEffect(() => {
-    if (!selectedClinicId && clinics.length > 0) {
+    if (clinics.length === 0) {
+      if (selectedClinicId) setSelectedClinicId('');
+      return;
+    }
+    if (!selectedClinicId || !clinics.some((c) => c.id === selectedClinicId)) {
       setSelectedClinicId(clinics[0].id);
     }
   }, [clinics, selectedClinicId]);
+
+  useEffect(() => {
+    if (!clinicMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (clinicMenuRef.current && !clinicMenuRef.current.contains(e.target as Node)) {
+        setClinicMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setClinicMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [clinicMenuOpen]);
 
   useEffect(() => {
     if (!selectedClinicId) return;
@@ -136,39 +187,184 @@ export function SchedulePanel({ clinics }: { clinics: Clinic[] }) {
         </button>
       </div>
 
-      {/* Single-Row Segmented Clinic Switcher */}
-      <div
-        className={`rounded-full bg-[#ece3f6]/80 p-1 ${
-          clinics.length <= 2 ? 'grid max-w-md grid-cols-2 gap-1' : 'flex gap-1 overflow-x-auto'
-        }`}
-      >
-        {clinics.map((clinic) => {
-          const active = clinic.id === selectedClinicId;
-          return (
-            <button
-              key={clinic.id}
-              type="button"
-              onClick={() => {
-                setSelectedClinicId(clinic.id);
-                setFeedback('');
-              }}
-              className={`inline-flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold transition ${
-                clinics.length > 2 ? 'shrink-0 whitespace-nowrap' : ''
-              } ${
-                active
-                  ? 'bg-[#6b3fa0] text-white shadow-xs'
-                  : 'text-[#4f475b] hover:text-[#6b3fa0]'
-              }`}
-            >
-              <MapPin className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{clinic.name}</span>
-            </button>
-          );
-        })}
-      </div>
+      {/* Adaptive Clinic Switcher */}
+      {clinics.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[#ddd3eb] bg-white p-6 text-center text-xs text-[#766d84]">
+          No clinics yet. Add a clinic under <strong>Clinics</strong> to configure its schedule.
+        </div>
+      ) : clinics.length === 1 ? (
+        <div className="inline-flex max-w-full items-center gap-2 rounded-full bg-[#6b3fa0] px-4 py-2.5 text-xs font-semibold text-white shadow-xs">
+          <MapPin className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{clinics[0].name}</span>
+          {!clinics[0].isActive && (
+            <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold">
+              Hidden
+            </span>
+          )}
+        </div>
+      ) : clinics.length <= 6 ? (
+        <div className="flex flex-wrap gap-2">
+          {clinics.map((clinic) => {
+            const active = clinic.id === selectedClinicId;
+            return (
+              <button
+                key={clinic.id}
+                type="button"
+                onClick={() => {
+                  setSelectedClinicId(clinic.id);
+                  setFeedback('');
+                }}
+                className={`inline-flex min-h-[40px] max-w-full items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition ${
+                  active
+                    ? 'bg-[#6b3fa0] text-white shadow-xs'
+                    : 'border border-[#dfd6ec] bg-white text-[#524861] hover:border-[#b99ae0] hover:bg-[#f7f2fc]'
+                }`}
+              >
+                <MapPin
+                  className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-white' : 'text-[#7c4fb8]'}`}
+                />
+                <span className="truncate">{clinic.name}</span>
+                {!clinic.isActive && (
+                  <span
+                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                      active ? 'bg-white/20 text-white' : 'bg-zinc-200 text-zinc-700'
+                    }`}
+                  >
+                    Hidden
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div ref={clinicMenuRef} className="relative max-w-md">
+          <button
+            type="button"
+            aria-expanded={clinicMenuOpen}
+            aria-haspopup="listbox"
+            onClick={() => {
+              setClinicMenuOpen((v) => !v);
+              setClinicSearch('');
+            }}
+            className="flex min-h-[48px] w-full items-center justify-between gap-2 rounded-2xl border border-[#d6c7ee] bg-white px-4 py-2 text-left shadow-xs transition hover:border-[#6b3fa0]"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#efe7f9] text-[#6b3fa0]">
+                <MapPin className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold text-[#1a1621]">
+                  {selectedClinic?.name ?? 'Select a clinic'}
+                </p>
+                {selectedClinic?.address && (
+                  <p className="truncate text-[11px] text-[#675f73]">{selectedClinic.address}</p>
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="rounded-full bg-[#f1ebf8] px-2 py-0.5 text-[10px] font-bold text-[#603890]">
+                {clinics.length}
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 text-[#6b3fa0] transition-transform ${
+                  clinicMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </div>
+          </button>
+
+          <AnimatePresence>
+            {clinicMenuOpen && (
+              <motion.div
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.15 }}
+                className="absolute right-0 left-0 z-30 mt-2 overflow-hidden rounded-2xl border border-[#e0d4f2] bg-white p-2 shadow-xl"
+              >
+                <div className="relative mb-1.5">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8a8098]" />
+                  <input
+                    type="search"
+                    autoFocus
+                    value={clinicSearch}
+                    onChange={(e) => setClinicSearch(e.target.value)}
+                    placeholder="Search clinics..."
+                    className="min-h-[38px] w-full rounded-xl border border-[#e0d4f2] bg-[#faf7fc] pr-3 pl-8 text-xs text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+                  />
+                </div>
+                <div
+                  role="listbox"
+                  data-lenis-prevent
+                  className="max-h-60 space-y-0.5 overflow-y-auto overscroll-contain pr-0.5"
+                >
+                  {filteredClinics.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-[#766d84]">No matching clinics.</p>
+                  ) : (
+                    filteredClinics.map((clinic) => {
+                      const active = clinic.id === selectedClinicId;
+                      return (
+                        <button
+                          key={clinic.id}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onClick={() => {
+                            setSelectedClinicId(clinic.id);
+                            setFeedback('');
+                            setClinicMenuOpen(false);
+                            setClinicSearch('');
+                          }}
+                          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition ${
+                            active
+                              ? 'bg-[#f3ecfb] text-[#4e2a79]'
+                              : 'text-[#1c1824] hover:bg-[#faf7fc]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate text-xs font-semibold">{clinic.name}</p>
+                              {!clinic.isActive && (
+                                <span className="shrink-0 rounded-full bg-zinc-200 px-1.5 py-0.5 text-[10px] font-bold text-zinc-700">
+                                  Hidden
+                                </span>
+                              )}
+                            </div>
+                            {clinic.address && (
+                              <p className="truncate text-[11px] text-[#675f73]">{clinic.address}</p>
+                            )}
+                          </div>
+                          {active && <Check className="h-4 w-4 shrink-0 text-[#6b3fa0]" />}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
 
       {/* Weekly Clinic Hours Card */}
+      {selectedClinic && (
       <div className="rounded-3xl border border-[#e6def2] bg-white p-5 shadow-xs sm:p-6">
+        {clinics.length > 1 && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#f0eaf7] pb-3">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-[#1a1621]">{selectedClinic.name}</p>
+              {selectedClinic.address && (
+                <p className="truncate text-[11px] text-[#675f73]">{selectedClinic.address}</p>
+              )}
+            </div>
+            {!selectedClinic.isActive && (
+              <span className="shrink-0 rounded-full bg-zinc-200 px-2.5 py-0.5 text-[10px] font-bold text-zinc-700">
+                Hidden
+              </span>
+            )}
+          </div>
+        )}
         <div className="space-y-2.5">
           {rules.map((rule) => (
             <div
@@ -257,6 +453,7 @@ export function SchedulePanel({ clinics }: { clinics: Clinic[] }) {
           Save Clinic Hours
         </button>
       </div>
+      )}
 
       {/* Upcoming Blocked Dates */}
       <div className="space-y-2.5">
