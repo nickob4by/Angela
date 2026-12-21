@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const AUTO_SCROLL_PX_PER_SEC = 32;
-const RESUME_DELAY_MS = 400;
+const RESUME_DELAY_MS = 50;
 const DRAG_THRESHOLD_PX = 5;
 
 export function CategoryMarquee({

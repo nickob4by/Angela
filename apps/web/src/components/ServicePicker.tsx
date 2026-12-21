@@ -54,6 +54,17 @@ export function ServicePicker({
       list.push(s);
       map.set(cat, list);
     }
+    for (const list of map.values()) {
+      list.sort((a, b) => {
+        const aHigh = a.priceMaxPhp ?? a.pricePhp;
+        const bHigh = b.priceMaxPhp ?? b.pricePhp;
+        const aKey = a.pricePhp > 0 ? a.pricePhp : aHigh > 0 ? aHigh : Number.MAX_SAFE_INTEGER;
+        const bKey = b.pricePhp > 0 ? b.pricePhp : bHigh > 0 ? bHigh : Number.MAX_SAFE_INTEGER;
+        if (aKey !== bKey) return aKey - bKey;
+        if (aHigh !== bHigh) return aHigh - bHigh;
+        return a.name.localeCompare(b.name);
+      });
+    }
     return Array.from(map.entries());
   }, [services]);
 

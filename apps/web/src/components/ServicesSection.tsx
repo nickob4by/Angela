@@ -20,16 +20,29 @@ function formatClinicAvailability(service: Service): string {
   return `${pricing.length} clinics`;
 }
 
-function getDisplayPrice(service: Service): string {
+function getPriceBounds(service: Service): { low: number; high: number } {
   const pricing = service.clinicPricing;
   if (pricing && pricing.length > 0) {
     const mins = pricing.map((p) => p.pricePhp);
     const maxs = pricing.map((p) => p.priceMaxPhp ?? p.pricePhp);
-    const low = Math.min(...mins);
-    const high = Math.max(...maxs);
-    return formatPriceRange(low, high > low ? high : null);
+    return { low: Math.min(...mins), high: Math.max(...maxs) };
   }
-  return formatPriceRange(service.pricePhp, service.priceMaxPhp);
+  return { low: service.pricePhp, high: service.priceMaxPhp ?? service.pricePhp };
+}
+
+function getDisplayPrice(service: Service): string {
+  const { low, high } = getPriceBounds(service);
+  return formatPriceRange(low, high > low ? high : null);
+}
+
+function compareByPriceAsc(a: Service, b: Service): number {
+  const ba = getPriceBounds(a);
+  const bb = getPriceBounds(b);
+  const aKey = ba.low > 0 ? ba.low : ba.high > 0 ? ba.high : Number.MAX_SAFE_INTEGER;
+  const bKey = bb.low > 0 ? bb.low : bb.high > 0 ? bb.high : Number.MAX_SAFE_INTEGER;
+  if (aKey !== bKey) return aKey - bKey;
+  if (ba.high !== bb.high) return ba.high - bb.high;
+  return a.name.localeCompare(b.name);
 }
 
 function isServiceBookable(service: Service): boolean {
@@ -103,20 +116,22 @@ export function ServicesSection({
 
   const filteredServices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return visibleServices.filter((s) => {
-      const cat = s.category || 'General';
-      if (!q && activeCategory !== 'All' && cat !== activeCategory) return false;
-      if (q) {
-        return (
-          s.name.toLowerCase().includes(q) ||
-          cat.toLowerCase().includes(q) ||
-          s.description.toLowerCase().includes(q) ||
-          (s.priceUnit ?? '').toLowerCase().includes(q) ||
-          (s.remarks ?? '').toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
+    return visibleServices
+      .filter((s) => {
+        const cat = s.category || 'General';
+        if (!q && activeCategory !== 'All' && cat !== activeCategory) return false;
+        if (q) {
+          return (
+            s.name.toLowerCase().includes(q) ||
+            cat.toLowerCase().includes(q) ||
+            s.description.toLowerCase().includes(q) ||
+            (s.priceUnit ?? '').toLowerCase().includes(q) ||
+            (s.remarks ?? '').toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .sort(compareByPriceAsc);
   }, [visibleServices, activeCategory, searchQuery]);
 
   // Group rows by category when searching or viewing 'All'
