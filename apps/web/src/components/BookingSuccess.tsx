@@ -1,6 +1,17 @@
+import { useState } from 'react';
 import { motion } from 'motion/react';
-import { CalendarCheck2, CheckCircle2, Clock, MapPin, RotateCcw } from 'lucide-react';
+import {
+  CalendarCheck2,
+  Check,
+  CheckCircle2,
+  Clock,
+  Download,
+  Loader2,
+  MapPin,
+  RotateCcw,
+} from 'lucide-react';
 import { formatPhp, formatPriceRange, formatTimeLabel } from '../config/clinic';
+import { downloadBookingReceipt } from '../lib/receipt';
 import type { BookingConfirmation } from '../types';
 
 export function BookingSuccess({
@@ -10,7 +21,26 @@ export function BookingSuccess({
   confirmation: BookingConfirmation;
   onBookAnother: () => void;
 }) {
-  const items = confirmation.services && confirmation.services.length > 0 ? confirmation.services : null;
+  const [downloading, setDownloading] = useState(false);
+  const [downloaded, setDownloaded] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+
+  const items =
+    confirmation.services && confirmation.services.length > 0 ? confirmation.services : null;
+
+  async function handleDownloadReceipt() {
+    setDownloading(true);
+    setDownloadError('');
+    try {
+      await downloadBookingReceipt(confirmation);
+      setDownloaded(true);
+      window.setTimeout(() => setDownloaded(false), 2500);
+    } catch (err: unknown) {
+      setDownloadError((err as Error).message || 'Could not generate receipt. Please take a screenshot instead.');
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   return (
     <motion.div
@@ -92,14 +122,46 @@ export function BookingSuccess({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onBookAnother}
-        className="mt-6 inline-flex min-h-[48px] items-center justify-center gap-2 rounded-full border border-[#d6c9ea] px-6 text-sm font-semibold text-[#482770] transition hover:bg-[#f1ebf8]"
-      >
-        <RotateCcw className="h-4 w-4" />
-        Book Another Visit
-      </button>
+      {downloadError && (
+        <p className="mt-3 rounded-xl bg-rose-50 px-3.5 py-2 text-xs text-rose-700">
+          {downloadError}
+        </p>
+      )}
+
+      <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+        <button
+          type="button"
+          disabled={downloading}
+          onClick={handleDownloadReceipt}
+          className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-full bg-[#6b3fa0] px-6 text-sm font-bold text-white shadow-md shadow-[#6b3fa0]/20 transition hover:bg-[#5c348c] active:scale-[0.98] disabled:opacity-60"
+        >
+          {downloading ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Preparing Receipt...
+            </>
+          ) : downloaded ? (
+            <>
+              <Check className="h-4 w-4" />
+              Receipt Downloaded
+            </>
+          ) : (
+            <>
+              <Download className="h-4 w-4" />
+              Download Receipt
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onBookAnother}
+          className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-full border border-[#d6c9ea] px-6 text-sm font-semibold text-[#482770] transition hover:bg-[#f1ebf8]"
+        >
+          <RotateCcw className="h-4 w-4" />
+          Book Another Visit
+        </button>
+      </div>
     </motion.div>
   );
 }

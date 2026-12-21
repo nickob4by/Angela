@@ -157,7 +157,7 @@ export interface BlockedDate {
 export interface BookingConfirmation {
   id: string;
   referenceCode: string;
-  status: 'pending';
+  status: 'pending' | 'confirmed';
   clinicName: string;
   clinicAddress: string;
   serviceName: string;

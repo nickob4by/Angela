@@ -608,4 +608,238 @@ describe('Dental Appointment API', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('supports admin manual booking with strict cross-clinic slot validation', async () => {
+    const { app, db, dir } = await setup();
+    try {
+      // Unauthenticated request rejected
+      const unauth = await app.request('/api/admin/appointments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clinicId: 'clinic-downtown',
+          serviceIds: ['srv-gen-prophylaxis'],
+          patientName: 'Walk-in Patient',
+          appointmentDate: TEST_MONDAY,
+          startTime: '09:00',
+        }),
+      });
+      expect(unauth.status).toBe(401);
+
+      // Login as admin
+      const loginRes = await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      const { token } = await loginRes.json();
+
+      // Ensure an in-clinic add-on service (is_bookable = 0) is enabled at clinic-downtown
+      await db.execute({
+        sql: `INSERT OR REPLACE INTO clinic_services (clinic_id, service_id, is_available, price_php, duration_minutes, is_bookable)
+              VALUES ('clinic-downtown', 'srv-gen-prophylaxis', 1, 800, 45, 0)`,
+        args: [],
+      });
+
+      // Manual booking succeeds without proof image, phone, or email, allowing add-on service
+      const createRes = await app.request('/api/admin/appointments', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          clinicId: 'clinic-downtown',
+          serviceIds: ['srv-gen-prophylaxis'],
+          patientName: 'Walk-in Juan',
+          appointmentDate: TEST_MONDAY,
+          startTime: '09:00',
+          status: 'confirmed',
+          depositPhp: 0,
+          notes: 'Booked at reception',
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = await createRes.json();
+      expect(created.appointment.status).toBe('confirmed');
+      expect(created.appointment.depositPhp).toBe(0);
+      expect(created.appointment.durationMinutes).toBe(45);
+
+      // Verify empty payment_proof_key in admin list
+      const listRes = await app.request('/api/admin/appointments', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const list = await listRes.json();
+      expect(list.appointments[0].paymentProofKey).toBe('');
+
+      // Double-booking the same time slot is rejected with 409
+      const overlapRes = await app.request('/api/admin/appointments', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          clinicId: 'clinic-downtown',
+          serviceIds: ['srv-gen-prophylaxis'],
+          patientName: 'Overlap Patient',
+          appointmentDate: TEST_MONDAY,
+          startTime: '09:00',
+          status: 'confirmed',
+          depositPhp: 0,
+        }),
+      });
+      expect(overlapRes.status).toBe(409);
+
+      // Booking on closed day (Tuesday for clinic-downtown) is strictly rejected with 409
+      const closedDayRes = await app.request('/api/admin/appointments', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          clinicId: 'clinic-downtown',
+          serviceIds: ['srv-gen-prophylaxis'],
+          patientName: 'Closed Day Patient',
+          appointmentDate: TEST_TUESDAY,
+          startTime: '09:00',
+          status: 'confirmed',
+          depositPhp: 0,
+        }),
+      });
+      expect(closedDayRes.status).toBe(409);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows deleting only completed, rejected, or cancelled appointments and cleans up proofs', async () => {
+    const { app, db, dir } = await setup();
+    try {
+      // Create a pending booking with proof image
+      const bookRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({ startTime: '10:00' }),
+      });
+      expect(bookRes.status).toBe(201);
+      const { appointment } = await bookRes.json();
+
+      // Unauthenticated delete rejected
+      const unauth = await app.request(`/api/admin/appointments/${appointment.id}`, {
+        method: 'DELETE',
+      });
+      expect(unauth.status).toBe(401);
+
+      const loginRes = await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      const { token } = await loginRes.json();
+
+      // Unknown ID returns 404
+      const notFound = await app.request('/api/admin/appointments/does-not-exist', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(notFound.status).toBe(404);
+
+      // Pending cannot be deleted (409)
+      const delPending = await app.request(`/api/admin/appointments/${appointment.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(delPending.status).toBe(409);
+
+      // Confirmed cannot be deleted (409)
+      await app.request(`/api/admin/appointments/${appointment.id}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ status: 'confirmed' }),
+      });
+      const delConfirmed = await app.request(`/api/admin/appointments/${appointment.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(delConfirmed.status).toBe(409);
+
+      // Grab proof key before deleting
+      const listBefore = await (
+        await app.request('/api/admin/appointments', {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).json();
+      const proofKey = listBefore.appointments[0].paymentProofKey;
+      expect(proofKey).toBeTruthy();
+
+      // Mark completed -> delete succeeds, child rows and proof blob removed
+      await app.request(`/api/admin/appointments/${appointment.id}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ status: 'completed' }),
+      });
+      const delCompleted = await app.request(`/api/admin/appointments/${appointment.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(delCompleted.status).toBe(200);
+
+      const childCount = await db.execute({
+        sql: `SELECT COUNT(*) AS count FROM appointment_services WHERE appointment_id = ?`,
+        args: [appointment.id],
+      });
+      expect(Number(childCount.rows[0].count)).toBe(0);
+
+      const proofAfter = await app.request(`/api/admin/proofs/${encodeURIComponent(proofKey)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(proofAfter.status).toBe(404);
+
+      // Also allow deleting rejected and cancelled bookings
+      for (const status of ['rejected', 'cancelled'] as const) {
+        const res = await app.request('/api/admin/appointments', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            clinicId: 'clinic-downtown',
+            serviceIds: ['srv-gen-prophylaxis'],
+            patientName: `Patient ${status}`,
+            appointmentDate: TEST_MONDAY,
+            startTime: '11:00',
+            status: 'confirmed',
+            depositPhp: 0,
+          }),
+        });
+        expect(res.status).toBe(201);
+        const { appointment: created } = await res.json();
+
+        await app.request(`/api/admin/appointments/${created.id}`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ status }),
+        });
+
+        const delRes = await app.request(`/api/admin/appointments/${created.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        expect(delRes.status).toBe(200);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -102,6 +102,15 @@ export function AdminPage() {
     await Promise.all([refreshDashboard(), refreshAppointments()]);
   }
 
+  async function handleDeleteAppointment(id: string) {
+    await api.deleteAppointment(id);
+    await Promise.all([refreshDashboard(), refreshAppointments()]);
+  }
+
+  async function handleAppointmentCreated() {
+    await Promise.all([refreshDashboard(), refreshAppointments()]);
+  }
+
   function handleOpenBookings(opts?: { status?: string; date?: string }) {
     setClinicFilter('all');
     setMonthFilter('');
@@ -229,6 +238,8 @@ export function AdminPage() {
               if (val) setDateFilter('');
             }}
             onUpdateStatus={handleUpdateStatus}
+            onDeleteAppointment={handleDeleteAppointment}
+            onAppointmentCreated={handleAppointmentCreated}
           />
         )}
 

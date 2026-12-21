@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Calendar, Check, Clock, Copy, Eye, MapPin, Phone, X } from 'lucide-react';
+import { Calendar, Check, Clock, Copy, Eye, MapPin, Phone, Plus, Trash2, X } from 'lucide-react';
 import { CLINIC_BRAND, formatPhp, formatPriceRange, formatTimeLabel, getClinicTodayStr } from '../../config/clinic';
 import type {
   AdminAppointment,
@@ -7,6 +7,8 @@ import type {
   AppointmentStatus,
   Clinic,
 } from '../../types';
+import { ConfirmModal } from './ConfirmModal';
+import { ManualBookingModal } from './ManualBookingModal';
 import { ProofModal } from './ProofModal';
 
 const STATUS_BADGE: Record<AppointmentStatus, string> = {
@@ -16,6 +18,8 @@ const STATUS_BADGE: Record<AppointmentStatus, string> = {
   rejected: 'bg-rose-100 text-rose-800',
   cancelled: 'bg-zinc-200 text-zinc-700',
 };
+
+const DELETABLE_STATUSES = new Set<AppointmentStatus>(['completed', 'rejected', 'cancelled']);
 
 function formatCompactDateFilter(dateFilter: string, monthFilter: string): string | null {
   if (dateFilter) {
@@ -46,6 +50,8 @@ export function AppointmentsPanel({
   onDateFilter,
   onMonthFilter,
   onUpdateStatus,
+  onDeleteAppointment,
+  onAppointmentCreated,
 }: {
   appointments: AdminAppointment[];
   counts: AppointmentCounts;
@@ -59,12 +65,18 @@ export function AppointmentsPanel({
   onDateFilter: (val: string) => void;
   onMonthFilter: (val: string) => void;
   onUpdateStatus: (id: string, status: AppointmentStatus) => Promise<void>;
+  onDeleteAppointment: (id: string) => Promise<void>;
+  onAppointmentCreated: () => Promise<void>;
 }) {
   const [viewingProof, setViewingProof] = useState<AdminAppointment | null>(null);
   const [busyId, setBusyId] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string>('');
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [dateMode, setDateMode] = useState<'day' | 'month'>(() => (monthFilter ? 'month' : 'day'));
+  const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<AdminAppointment | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const activeDateLabel = formatCompactDateFilter(dateFilter, monthFilter);
   const todayIso = getClinicTodayStr();
@@ -107,8 +119,43 @@ export function AppointmentsPanel({
     }
   }
 
+  async function confirmDelete() {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await onDeleteAppointment(pendingDelete.id);
+      setPendingDelete(null);
+    } catch (err: unknown) {
+      setDeleteError((err as Error).message || 'Could not delete appointment.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-4">
+      {/* Header + Manual Booking trigger */}
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-2xl font-semibold text-[#1a1621] sm:text-3xl">
+            Bookings
+          </h2>
+          <p className="text-xs text-[#675f73]">
+            Review online bookings, add walk-ins manually, or clear old logs.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setManualModalOpen(true)}
+          className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-[#6b3fa0] px-4 text-xs font-bold text-white shadow-sm transition hover:bg-[#5c348c] active:scale-[0.98]"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Manual Booking</span>
+        </button>
+      </div>
+
       {/* Compact Toolbar: Status pills + Clinic + Date pill */}
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex gap-1 overflow-x-auto rounded-full bg-[#ece3f6]/80 p-1">
@@ -268,156 +315,182 @@ export function AppointmentsPanel({
         </div>
       ) : (
         <div className="grid gap-3">
-          {appointments.map((appt) => (
-            <div
-              key={appt.id}
-              className="rounded-2xl border border-[#e6def2] bg-white p-4 shadow-xs sm:p-5"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-base font-semibold text-[#1a1621]">{appt.patientName}</h3>
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${STATUS_BADGE[appt.status]}`}
-                    >
-                      {appt.status}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 font-mono text-xs text-[#756c82]">{appt.referenceCode}</p>
-                </div>
-
-                <div className="text-right">
-                  <p className="text-sm font-semibold text-[#1a1621]">
-                    {appt.appointmentDate} · {formatTimeLabel(appt.startTime)}
-                  </p>
-                  <p className="text-xs text-[#603890]">
-                    {appt.durationMinutes ? (
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3" /> {appt.durationMinutes} min total
+          {appointments.map((appt) => {
+            const canDelete = DELETABLE_STATUSES.has(appt.status);
+            return (
+              <div
+                key={appt.id}
+                className="rounded-2xl border border-[#e6def2] bg-white p-4 shadow-xs sm:p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-semibold text-[#1a1621]">{appt.patientName}</h3>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${STATUS_BADGE[appt.status]}`}
+                      >
+                        {appt.status}
                       </span>
-                    ) : (
-                      appt.serviceName
-                    )}
-                  </p>
-                </div>
-              </div>
+                      {!appt.paymentProofKey && (
+                        <span className="rounded-full bg-[#f3ecfb] px-2.5 py-0.5 text-[10px] font-semibold text-[#603890]">
+                          Manual / No proof
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 font-mono text-xs text-[#756c82]">{appt.referenceCode}</p>
+                  </div>
 
-              {appt.services && appt.services.length > 0 ? (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {appt.services.map((item) => (
-                    <span
-                      key={item.serviceId}
-                      className="rounded-full bg-[#f3ecfb] px-2.5 py-0.5 text-[11px] font-medium text-[#482770]"
-                    >
-                      {item.serviceName} ({item.durationMinutes}m · {formatPriceRange(item.pricePhp, item.priceMaxPhp)})
-                    </span>
-                  ))}
+                  <div className="text-right">
+                    <p className="text-sm font-semibold text-[#1a1621]">
+                      {appt.appointmentDate} · {formatTimeLabel(appt.startTime)}
+                    </p>
+                    <p className="text-xs text-[#603890]">
+                      {appt.durationMinutes ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3 w-3" /> {appt.durationMinutes} min total
+                        </span>
+                      ) : (
+                        appt.serviceName
+                      )}
+                    </p>
+                  </div>
                 </div>
-              ) : (
-                <p className="mt-2 text-xs font-medium text-[#603890]">{appt.serviceName}</p>
-              )}
 
-              <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-[#595066]">
-                <span className="inline-flex items-center gap-1">
-                  <MapPin className="h-3.5 w-3.5 text-[#7c4fb8]" />
-                  {appt.clinicName}
-                </span>
-                <a
-                  href={`tel:${appt.patientPhone.replace(/\s+/g, '')}`}
-                  className="inline-flex items-center gap-1 font-semibold text-[#6b3fa0] hover:underline"
-                >
-                  <Phone className="h-3.5 w-3.5 text-[#7c4fb8]" />
-                  {appt.patientPhone}
-                </a>
-                {appt.patientEmail && (
-                  <span className="inline-flex items-center gap-1">
-                    <span className="font-semibold text-[#482770]">Messenger:</span>
-                    {appt.patientEmail}
-                  </span>
+                {appt.services && appt.services.length > 0 ? (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {appt.services.map((item) => (
+                      <span
+                        key={item.serviceId}
+                        className="rounded-full bg-[#f3ecfb] px-2.5 py-0.5 text-[11px] font-medium text-[#482770]"
+                      >
+                        {item.serviceName} ({item.durationMinutes}m · {formatPriceRange(item.pricePhp, item.priceMaxPhp)})
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs font-medium text-[#603890]">{appt.serviceName}</p>
                 )}
-                <span>Est. Total: {formatPriceRange(appt.pricePhp, appt.priceMaxPhp)}</span>
-                <span>Deposit: {formatPhp(appt.depositPhp)}</span>
-                {appt.paymentReference && <span>Ref: {appt.paymentReference}</span>}
-              </div>
 
-              {appt.notes && (
-                <p className="mt-2.5 rounded-xl bg-[#faf8fc] px-3 py-2 text-xs text-[#50465e]">
-                  Note: {appt.notes}
-                </p>
-              )}
+                <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-[#595066]">
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="h-3.5 w-3.5 text-[#7c4fb8]" />
+                    {appt.clinicName}
+                  </span>
+                  {appt.patientPhone && (
+                    <a
+                      href={`tel:${appt.patientPhone.replace(/\s+/g, '')}`}
+                      className="inline-flex items-center gap-1 font-semibold text-[#6b3fa0] hover:underline"
+                    >
+                      <Phone className="h-3.5 w-3.5 text-[#7c4fb8]" />
+                      {appt.patientPhone}
+                    </a>
+                  )}
+                  {appt.patientEmail && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="font-semibold text-[#482770]">Messenger:</span>
+                      {appt.patientEmail}
+                    </span>
+                  )}
+                  <span>Est. Total: {formatPriceRange(appt.pricePhp, appt.priceMaxPhp)}</span>
+                  <span>Deposit: {formatPhp(appt.depositPhp)}</span>
+                  {appt.paymentReference && <span>Ref: {appt.paymentReference}</span>}
+                </div>
 
-              <div className="mt-4 flex flex-wrap gap-2 border-t border-[#f0eaf7] pt-3">
-                <button
-                  type="button"
-                  onClick={() => setViewingProof(appt)}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-[#d6c9ea] px-4 text-xs font-semibold text-[#482770] hover:bg-[#f1ebf8]"
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                  View Proof
-                </button>
+                {appt.notes && (
+                  <p className="mt-2.5 rounded-xl bg-[#faf8fc] px-3 py-2 text-xs text-[#50465e]">
+                    Note: {appt.notes}
+                  </p>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => copySms(appt)}
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-[#d6c9ea] px-3.5 text-xs font-semibold text-[#482770] hover:bg-[#f1ebf8]"
-                >
-                  {copiedId === appt.id ? (
+                <div className="mt-4 flex flex-wrap gap-2 border-t border-[#f0eaf7] pt-3">
+                  {appt.paymentProofKey && (
+                    <button
+                      type="button"
+                      onClick={() => setViewingProof(appt)}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-[#d6c9ea] px-4 text-xs font-semibold text-[#482770] hover:bg-[#f1ebf8]"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      View Proof
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => copySms(appt)}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-[#d6c9ea] px-3.5 text-xs font-semibold text-[#482770] hover:bg-[#f1ebf8]"
+                  >
+                    {copiedId === appt.id ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" /> Copied SMS
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" /> Copy SMS
+                      </>
+                    )}
+                  </button>
+
+                  {appt.status === 'pending' && (
                     <>
-                      <Check className="h-3.5 w-3.5" /> Copied SMS
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" /> Copy SMS
+                      <button
+                        type="button"
+                        disabled={busyId === appt.id}
+                        onClick={() => act(appt.id, 'confirmed')}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === appt.id}
+                        onClick={() => act(appt.id, 'rejected')}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        Reject & Free Slot
+                      </button>
                     </>
                   )}
-                </button>
 
-                {appt.status === 'pending' && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={busyId === appt.id}
-                      onClick={() => act(appt.id, 'confirmed')}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === appt.id}
-                      onClick={() => act(appt.id, 'rejected')}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      Reject & Free Slot
-                    </button>
-                  </>
-                )}
+                  {appt.status === 'confirmed' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyId === appt.id}
+                        onClick={() => act(appt.id, 'completed')}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-[#1a1621] px-4 text-xs font-semibold text-white disabled:opacity-50"
+                      >
+                        Mark Completed
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === appt.id}
+                        onClick={() => act(appt.id, 'cancelled')}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-rose-200 px-4 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  )}
 
-                {appt.status === 'confirmed' && (
-                  <>
+                  {canDelete && (
                     <button
                       type="button"
-                      disabled={busyId === appt.id}
-                      onClick={() => act(appt.id, 'completed')}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-[#1a1621] px-4 text-xs font-semibold text-white disabled:opacity-50"
+                      onClick={() => {
+                        setDeleteError('');
+                        setPendingDelete(appt);
+                      }}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-rose-200 px-4 text-xs font-semibold text-rose-700 hover:bg-rose-50"
                     >
-                      Mark Completed
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete
                     </button>
-                    <button
-                      type="button"
-                      disabled={busyId === appt.id}
-                      onClick={() => act(appt.id, 'cancelled')}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-rose-200 px-4 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
-                    >
-                      Cancel
-                    </button>
-                  </>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -427,6 +500,34 @@ export function AppointmentsPanel({
         referenceCode={viewingProof?.referenceCode ?? ''}
         paymentReference={viewingProof?.paymentReference ?? ''}
         onClose={() => setViewingProof(null)}
+      />
+
+      <ManualBookingModal
+        open={manualModalOpen}
+        clinics={clinics}
+        defaultClinicId={clinicFilter !== 'all' ? clinicFilter : undefined}
+        onClose={() => setManualModalOpen(false)}
+        onCreated={onAppointmentCreated}
+      />
+
+      <ConfirmModal
+        open={Boolean(pendingDelete)}
+        title="Delete Appointment Log?"
+        message={
+          pendingDelete
+            ? `Are you sure you want to permanently delete ${pendingDelete.patientName}'s ${pendingDelete.status} booking (${pendingDelete.referenceCode} · ${pendingDelete.appointmentDate})? This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete Log"
+        busy={deleting}
+        error={deleteError}
+        onConfirm={() => {
+          void confirmDelete();
+        }}
+        onCancel={() => {
+          setPendingDelete(null);
+          setDeleteError('');
+        }}
       />
     </div>
   );

@@ -144,6 +144,28 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status }),
     }),
+  createAdminAppointment: (payload: {
+    clinicId: string;
+    serviceIds: string[];
+    appointmentDate: string;
+    startTime: string;
+    patientName: string;
+    patientPhone?: string;
+    patientEmail?: string;
+    status: 'confirmed' | 'pending';
+    depositPhp: number;
+    paymentReference?: string;
+    notes?: string;
+  }) =>
+    fetchJson<{ appointment: BookingConfirmation }>('/api/admin/appointments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteAppointment: (id: string) =>
+    fetchJson<{ ok: boolean; id: string }>(`/api/admin/appointments/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   getAdminClinics: () => fetchJson<{ clinics: Clinic[] }>('/api/admin/clinics'),
   createClinic: (payload: Omit<Clinic, 'id' | 'rules'>) =>
     fetchJson<Clinic>('/api/admin/clinics', {

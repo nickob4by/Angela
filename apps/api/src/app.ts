@@ -215,6 +215,28 @@ const AppointmentStatusSchema = z.object({
   status: z.enum(['pending', 'confirmed', 'completed', 'rejected', 'cancelled']),
 });
 
+const AdminCreateAppointmentSchema = z.object({
+  clinicId: z.string().trim().min(1, 'Please select a clinic.'),
+  serviceIds: z
+    .array(z.string().trim().min(1))
+    .min(1, 'Please select at least one service.')
+    .max(
+      MAX_SERVICES_PER_APPOINTMENT,
+      `You can book up to ${MAX_SERVICES_PER_APPOINTMENT} services per appointment.`,
+    ),
+  patientName: z.string().trim().min(2, 'Please enter the patient name.').max(120),
+  patientEmail: z.string().trim().max(180).optional().default(''),
+  patientPhone: z.string().trim().max(40).optional().default(''),
+  appointmentDate: z.string().regex(DATE_RE, 'Use YYYY-MM-DD format'),
+  startTime: z.string().regex(TIME_RE, 'Use HH:MM format'),
+  status: z.enum(['pending', 'confirmed']).optional().default('confirmed'),
+  depositPhp: z.number().int().min(0).max(500000).optional().default(0),
+  paymentReference: z.string().trim().max(120).optional().default(''),
+  notes: z.string().trim().max(500).optional().default(''),
+});
+
+const DELETABLE_APPOINTMENT_STATUSES = new Set(['completed', 'rejected', 'cancelled']);
+
 function generateReferenceCode(): string {
   return `ED-${randomBytes(3).toString('hex').toUpperCase()}`;
 }
@@ -1032,6 +1054,223 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
     }
 
     return c.json({ ok: true, id, status: parsed.data.status });
+  });
+
+  app.post('/api/admin/appointments', async (c) => {
+    const json = await c.req.json().catch(() => null);
+    const parsed = AdminCreateAppointmentSchema.safeParse(json);
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0]?.message;
+      return c.json(
+        { error: firstIssue || 'Please check the booking details.', details: parsed.error.flatten() },
+        400,
+      );
+    }
+
+    const data = parsed.data;
+    const uniqueServiceIds = Array.from(new Set(data.serviceIds));
+
+    // Verify clinic exists and is active
+    const clinicRes = await db.execute({
+      sql: `SELECT id, name, address FROM clinics WHERE id = ? AND is_active = 1`,
+      args: [data.clinicId],
+    });
+    if (!clinicRes.rows[0]) {
+      return c.json({ error: 'Selected clinic is not available.' }, 400);
+    }
+
+    // Resolve all selected services against clinic overrides (allow clinic-offered add-ons for manual booking)
+    const placeholders = uniqueServiceIds.map(() => '?').join(',');
+    const serviceRes = await db.execute({
+      sql: `SELECT s.id, s.name,
+                   COALESCE(cs.is_available, 0) AS is_available,
+                   COALESCE(cs.duration_minutes, s.duration_minutes) AS duration_minutes,
+                   COALESCE(cs.price_php, s.price_php) AS price_php,
+                   CASE WHEN cs.price_php IS NOT NULL THEN cs.price_max_php ELSE s.price_max_php END AS price_max_php,
+                   COALESCE(cs.price_unit, s.price_unit) AS price_unit,
+                   COALESCE(cs.remarks, s.remarks) AS remarks,
+                   COALESCE(cs.deposit_php, s.deposit_php) AS deposit_php
+            FROM services s
+            LEFT JOIN clinic_services cs
+              ON cs.service_id = s.id AND cs.clinic_id = ?
+            WHERE s.id IN (${placeholders}) AND s.is_active = 1`,
+      args: [data.clinicId, ...uniqueServiceIds],
+    });
+
+    const serviceById = new Map<string, AppointmentServiceItem & { isAvailable: boolean }>();
+    for (const r of serviceRes.rows) {
+      serviceById.set(String(r.id), {
+        serviceId: String(r.id),
+        serviceName: String(r.name),
+        pricePhp: Number(r.price_php),
+        priceMaxPhp: r.price_max_php === null ? null : Number(r.price_max_php),
+        priceUnit: String(r.price_unit ?? ''),
+        remarks: String(r.remarks ?? ''),
+        depositPhp: Number(r.deposit_php),
+        durationMinutes: Number(r.duration_minutes),
+        isAvailable: Number(r.is_available) === 1,
+      });
+    }
+
+    const orderedServices: AppointmentServiceItem[] = [];
+    for (const sid of uniqueServiceIds) {
+      const item = serviceById.get(sid);
+      if (!item) {
+        return c.json({ error: 'One or more selected services are not available.' }, 400);
+      }
+      if (!item.isAvailable) {
+        return c.json({ error: `"${item.serviceName}" is not offered at this clinic.` }, 400);
+      }
+      orderedServices.push({
+        serviceId: item.serviceId,
+        serviceName: item.serviceName,
+        pricePhp: item.pricePhp,
+        priceMaxPhp: item.priceMaxPhp,
+        priceUnit: item.priceUnit,
+        remarks: item.remarks,
+        depositPhp: item.depositPhp,
+        durationMinutes: item.durationMinutes,
+      });
+    }
+
+    const totalDuration = orderedServices.reduce((sum, s) => sum + s.durationMinutes, 0);
+    const totalPriceMin = orderedServices.reduce((sum, s) => sum + s.pricePhp, 0);
+    const hasAnyRange = orderedServices.some((s) => s.priceMaxPhp !== null && s.priceMaxPhp > s.pricePhp);
+    const totalPriceMax = hasAnyRange
+      ? orderedServices.reduce((sum, s) => sum + (s.priceMaxPhp ?? s.pricePhp), 0)
+      : null;
+
+    // Strictly enforce open slots across all clinics to prevent double-booking
+    const slots = await getSlotsForDate(db, data.clinicId, data.appointmentDate, totalDuration);
+    const matching = slots.find((s) => s.time === data.startTime);
+    if (!matching || matching.status !== 'open') {
+      return c.json(
+        { error: 'That time slot is not open or overlaps another booking. Please pick an open time.' },
+        409,
+      );
+    }
+
+    const id = randomUUID();
+    const referenceCode = generateReferenceCode();
+    const primaryServiceId = orderedServices[0].serviceId;
+
+    try {
+      await db.batch(
+        [
+          {
+            sql: `INSERT INTO appointments (
+                    id, reference_code, clinic_id, service_id, patient_name, patient_email, patient_phone,
+                    appointment_date, start_time, status, notes, payment_proof_key, payment_reference,
+                    price_php, price_max_php, deposit_php, duration_minutes
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
+            args: [
+              id,
+              referenceCode,
+              data.clinicId,
+              primaryServiceId,
+              data.patientName,
+              data.patientEmail,
+              data.patientPhone,
+              data.appointmentDate,
+              data.startTime,
+              data.status,
+              data.notes,
+              data.paymentReference,
+              totalPriceMin,
+              totalPriceMax,
+              data.depositPhp,
+              totalDuration,
+            ],
+          },
+          ...orderedServices.map((item, idx) => ({
+            sql: `INSERT INTO appointment_services (
+                    appointment_id, service_id, service_name, price_php, price_max_php,
+                    price_unit, remarks, deposit_php, duration_minutes, sort_order
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [
+              id,
+              item.serviceId,
+              item.serviceName,
+              item.pricePhp,
+              item.priceMaxPhp,
+              item.priceUnit,
+              item.remarks,
+              item.depositPhp,
+              item.durationMinutes,
+              idx,
+            ],
+          })),
+        ],
+        'write',
+      );
+    } catch (err: unknown) {
+      const message = String((err as Error)?.message ?? '');
+      if (message.includes('UNIQUE') || message.includes('constraint')) {
+        return c.json(
+          { error: 'That time slot was just reserved by another booking. Please pick another time.' },
+          409,
+        );
+      }
+      throw err;
+    }
+
+    return c.json(
+      {
+        appointment: {
+          id,
+          referenceCode,
+          status: data.status,
+          clinicName: String(clinicRes.rows[0].name),
+          clinicAddress: String(clinicRes.rows[0].address),
+          serviceName: orderedServices.map((s) => s.serviceName).join(', '),
+          services: orderedServices,
+          durationMinutes: totalDuration,
+          pricePhp: totalPriceMin,
+          priceMaxPhp: totalPriceMax,
+          depositPhp: data.depositPhp,
+          appointmentDate: data.appointmentDate,
+          startTime: data.startTime,
+          patientName: data.patientName,
+        },
+      },
+      201,
+    );
+  });
+
+  app.delete('/api/admin/appointments/:id', async (c) => {
+    const id = c.req.param('id');
+    const existing = await db.execute({
+      sql: `SELECT id, status, payment_proof_key FROM appointments WHERE id = ?`,
+      args: [id],
+    });
+    const row = existing.rows[0];
+    if (!row) {
+      return c.json({ error: 'Appointment not found.' }, 404);
+    }
+
+    const status = String(row.status);
+    if (!DELETABLE_APPOINTMENT_STATUSES.has(status)) {
+      return c.json(
+        { error: 'Only completed, rejected, or cancelled appointments can be deleted.' },
+        409,
+      );
+    }
+
+    const proofKey = String(row.payment_proof_key ?? '');
+
+    await db.batch(
+      [
+        { sql: `DELETE FROM appointment_services WHERE appointment_id = ?`, args: [id] },
+        { sql: `DELETE FROM appointments WHERE id = ?`, args: [id] },
+      ],
+      'write',
+    );
+
+    if (proofKey && isSafeProofKey(proofKey)) {
+      await storage.delete(proofKey).catch(() => {});
+    }
+
+    return c.json({ ok: true, id });
   });
 
   // --- Admin: Clinics CRUD ---
