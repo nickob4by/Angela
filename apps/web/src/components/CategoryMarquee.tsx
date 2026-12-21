@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const AUTO_SCROLL_PX_PER_SEC = 32;
-const RESUME_DELAY_MS = 2000;
+const RESUME_DELAY_MS = 400;
 const DRAG_THRESHOLD_PX = 5;
 
 export function CategoryMarquee({
@@ -24,6 +24,8 @@ export function CategoryMarquee({
 
   // Refs avoid re-rendering on every animation frame
   const isPausedRef = useRef(false);
+  const isTouchingRef = useRef(false);
+  const expectedScrollLeftRef = useRef(0);
   const resumeTimerRef = useRef<number | null>(null);
   const virtualScrollRef = useRef(0);
   const strideRef = useRef(0);
@@ -44,16 +46,21 @@ export function CategoryMarquee({
     isPausedRef.current = true;
   }, [clearResumeTimer]);
 
-  const scheduleResume = useCallback(() => {
-    clearResumeTimer();
-    resumeTimerRef.current = window.setTimeout(() => {
-      const el = containerRef.current;
-      if (el) {
-        virtualScrollRef.current = el.scrollLeft;
-      }
-      isPausedRef.current = false;
-    }, RESUME_DELAY_MS);
-  }, [clearResumeTimer]);
+  const scheduleResume = useCallback(
+    (delayMs = RESUME_DELAY_MS) => {
+      clearResumeTimer();
+      resumeTimerRef.current = window.setTimeout(() => {
+        if (isDraggingRef.current || isTouchingRef.current) return;
+        const el = containerRef.current;
+        if (el) {
+          virtualScrollRef.current = el.scrollLeft;
+          expectedScrollLeftRef.current = el.scrollLeft;
+        }
+        isPausedRef.current = false;
+      }, delayMs);
+    },
+    [clearResumeTimer],
+  );
 
   // Measure whether a single set of pills overflows the container
   useEffect(() => {
@@ -88,16 +95,23 @@ export function CategoryMarquee({
     let rafId = 0;
     let lastTime = performance.now();
     virtualScrollRef.current = container.scrollLeft;
+    expectedScrollLeftRef.current = container.scrollLeft;
 
     const step = (now: number) => {
       const dt = Math.min((now - lastTime) / 1000, 0.1);
       lastTime = now;
 
-      if (!isPausedRef.current && !isDraggingRef.current && strideRef.current > 0) {
+      if (
+        !isPausedRef.current &&
+        !isDraggingRef.current &&
+        !isTouchingRef.current &&
+        strideRef.current > 0
+      ) {
         virtualScrollRef.current += AUTO_SCROLL_PX_PER_SEC * dt;
         if (virtualScrollRef.current >= strideRef.current) {
           virtualScrollRef.current -= strideRef.current;
         }
+        expectedScrollLeftRef.current = virtualScrollRef.current;
         container.scrollLeft = virtualScrollRef.current;
       }
 
@@ -111,17 +125,37 @@ export function CategoryMarquee({
     };
   }, [isOverflowing, clearResumeTimer]);
 
-  // Keep native scroll (touch / trackpad / wheel) wrapped seamlessly
+  // Keep native scroll (touch / momentum / trackpad / wheel) wrapped seamlessly
+  // and guarantee auto-scroll resumes after user stops scrolling.
   function handleScroll() {
     const container = containerRef.current;
     const stride = strideRef.current;
     if (!container || !isOverflowing || stride <= 0) return;
 
-    if (isPausedRef.current || isDraggingRef.current) {
-      if (container.scrollLeft >= stride) {
-        container.scrollLeft -= stride;
-      }
-      virtualScrollRef.current = container.scrollLeft;
+    // Ignore scroll events produced directly by our own rAF auto-scroll write
+    if (
+      !isPausedRef.current &&
+      !isDraggingRef.current &&
+      !isTouchingRef.current &&
+      Math.abs(container.scrollLeft - expectedScrollLeftRef.current) <= 2
+    ) {
+      return;
+    }
+
+    if (container.scrollLeft >= stride) {
+      const wrapped = container.scrollLeft - stride;
+      expectedScrollLeftRef.current = wrapped;
+      container.scrollLeft = wrapped;
+    } else {
+      expectedScrollLeftRef.current = container.scrollLeft;
+    }
+    virtualScrollRef.current = container.scrollLeft;
+
+    // Any genuine user scroll pauses immediately and schedules resume once idle
+    // (covers touchcancel, momentum scrolling, and desktop wheel/trackpad).
+    pauseNow();
+    if (!isDraggingRef.current && !isTouchingRef.current) {
+      scheduleResume();
     }
   }
 
@@ -159,6 +193,7 @@ export function CategoryMarquee({
         dragStartScrollRef.current -= stride;
       }
     }
+    expectedScrollLeftRef.current = next;
     container.scrollLeft = next;
     virtualScrollRef.current = next;
   }
@@ -171,6 +206,18 @@ export function CategoryMarquee({
     window.setTimeout(() => {
       hasDraggedRef.current = false;
     }, 0);
+  }
+
+  function handleTouchStart() {
+    if (!isOverflowing) return;
+    isTouchingRef.current = true;
+    pauseNow();
+  }
+
+  function handleTouchEndOrCancel() {
+    if (!isOverflowing) return;
+    isTouchingRef.current = false;
+    scheduleResume();
   }
 
   function handleWheel() {
@@ -251,15 +298,15 @@ export function CategoryMarquee({
       onPointerMove={handlePointerMove}
       onPointerUp={endMouseDrag}
       onPointerCancel={endMouseDrag}
-      onTouchStart={() => {
-        if (isOverflowing) pauseNow();
-      }}
-      onTouchEnd={() => {
-        if (isOverflowing) scheduleResume();
-      }}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEndOrCancel}
+      onTouchCancel={handleTouchEndOrCancel}
       onWheel={handleWheel}
-      onFocus={() => {
-        if (isOverflowing) pauseNow();
+      onFocus={(e) => {
+        // Only pause for keyboard navigation, not mouse clicks or touch taps
+        if (isOverflowing && (e.target as HTMLElement)?.matches?.(':focus-visible')) {
+          pauseNow();
+        }
       }}
       onBlur={() => {
         if (isOverflowing) scheduleResume();
