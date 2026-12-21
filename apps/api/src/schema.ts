@@ -15,11 +15,16 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE TABLE IF NOT EXISTS services (
     id TEXT PRIMARY KEY,
+    category TEXT NOT NULL DEFAULT 'General',
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     duration_minutes INTEGER NOT NULL DEFAULT 60,
     price_php INTEGER NOT NULL DEFAULT 0,
+    price_max_php INTEGER,
+    price_unit TEXT NOT NULL DEFAULT '',
+    remarks TEXT NOT NULL DEFAULT '',
     deposit_php INTEGER NOT NULL DEFAULT 0,
+    is_bookable INTEGER NOT NULL DEFAULT 1,
     is_active INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 0
   )`,
@@ -28,8 +33,12 @@ const SCHEMA_STATEMENTS = [
     service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
     is_available INTEGER NOT NULL DEFAULT 1,
     price_php INTEGER,
+    price_max_php INTEGER,
+    price_unit TEXT,
+    remarks TEXT,
     deposit_php INTEGER,
     duration_minutes INTEGER,
+    is_bookable INTEGER,
     PRIMARY KEY (clinic_id, service_id)
   )`,
   `CREATE TABLE IF NOT EXISTS availability_rules (
@@ -92,28 +101,49 @@ const SCHEMA_STATEMENTS = [
   )`,
 ];
 
+async function ensureColumns(
+  db: Client,
+  table: string,
+  additions: Array<{ name: string; sql: string }>,
+): Promise<void> {
+  const cols = await db.execute(`PRAGMA table_info(${table})`);
+  const existing = new Set(cols.rows.map((r) => String(r.name)));
+  for (const col of additions) {
+    if (!existing.has(col.name)) {
+      await db.execute(col.sql);
+    }
+  }
+}
+
 export async function initSchema(db: Client): Promise<void> {
   await db.execute('PRAGMA foreign_keys = ON');
   for (const sql of SCHEMA_STATEMENTS) {
     await db.execute(sql);
   }
-  // Safe migration for existing local databases created before qr_code_key existed
-  const cols = await db.execute('PRAGMA table_info(clinics)');
-  const hasQr = cols.rows.some((r) => String(r.name) === 'qr_code_key');
-  if (!hasQr) {
-    await db.execute('ALTER TABLE clinics ADD COLUMN qr_code_key TEXT');
-  }
 
-  // Safe migration for appointment price/deposit/duration snapshots
-  const apptCols = await db.execute('PRAGMA table_info(appointments)');
-  const apptColNames = new Set(apptCols.rows.map((r) => String(r.name)));
-  if (!apptColNames.has('price_php')) {
-    await db.execute('ALTER TABLE appointments ADD COLUMN price_php INTEGER');
-  }
-  if (!apptColNames.has('deposit_php')) {
-    await db.execute('ALTER TABLE appointments ADD COLUMN deposit_php INTEGER');
-  }
-  if (!apptColNames.has('duration_minutes')) {
-    await db.execute('ALTER TABLE appointments ADD COLUMN duration_minutes INTEGER');
-  }
+  // Safe migrations for existing local / Turso databases
+  await ensureColumns(db, 'clinics', [
+    { name: 'qr_code_key', sql: 'ALTER TABLE clinics ADD COLUMN qr_code_key TEXT' },
+  ]);
+
+  await ensureColumns(db, 'services', [
+    { name: 'category', sql: "ALTER TABLE services ADD COLUMN category TEXT NOT NULL DEFAULT 'General'" },
+    { name: 'price_max_php', sql: 'ALTER TABLE services ADD COLUMN price_max_php INTEGER' },
+    { name: 'price_unit', sql: "ALTER TABLE services ADD COLUMN price_unit TEXT NOT NULL DEFAULT ''" },
+    { name: 'remarks', sql: "ALTER TABLE services ADD COLUMN remarks TEXT NOT NULL DEFAULT ''" },
+    { name: 'is_bookable', sql: 'ALTER TABLE services ADD COLUMN is_bookable INTEGER NOT NULL DEFAULT 1' },
+  ]);
+
+  await ensureColumns(db, 'clinic_services', [
+    { name: 'price_max_php', sql: 'ALTER TABLE clinic_services ADD COLUMN price_max_php INTEGER' },
+    { name: 'price_unit', sql: 'ALTER TABLE clinic_services ADD COLUMN price_unit TEXT' },
+    { name: 'remarks', sql: 'ALTER TABLE clinic_services ADD COLUMN remarks TEXT' },
+    { name: 'is_bookable', sql: 'ALTER TABLE clinic_services ADD COLUMN is_bookable INTEGER' },
+  ]);
+
+  await ensureColumns(db, 'appointments', [
+    { name: 'price_php', sql: 'ALTER TABLE appointments ADD COLUMN price_php INTEGER' },
+    { name: 'deposit_php', sql: 'ALTER TABLE appointments ADD COLUMN deposit_php INTEGER' },
+    { name: 'duration_minutes', sql: 'ALTER TABLE appointments ADD COLUMN duration_minutes INTEGER' },
+  ]);
 }

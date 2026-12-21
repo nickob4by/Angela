@@ -51,10 +51,13 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getClinics: () => fetchJson<{ clinics: Clinic[] }>('/api/clinics'),
-  getServices: (clinicId?: string) =>
-    fetchJson<{ services: Service[] }>(
-      clinicId ? `/api/services?clinicId=${encodeURIComponent(clinicId)}` : '/api/services',
-    ),
+  getServices: (clinicId?: string, opts?: { bookableOnly?: boolean }) => {
+    const params = new URLSearchParams();
+    if (clinicId) params.set('clinicId', clinicId);
+    if (opts?.bookableOnly) params.set('bookableOnly', '1');
+    const qs = params.toString();
+    return fetchJson<{ services: Service[] }>(qs ? `/api/services?${qs}` : '/api/services');
+  },
   getAvailability: (clinicId: string, date: string, serviceId?: string) =>
     fetchJson<{ clinicId: string; date: string; slots: TimeSlot[] }>(
       `/api/availability?clinicId=${encodeURIComponent(clinicId)}&date=${encodeURIComponent(date)}${
@@ -161,8 +164,12 @@ export const api = {
       serviceId: string;
       isAvailable: boolean;
       pricePhp: number | null;
+      priceMaxPhp: number | null;
+      priceUnit: string | null;
+      remarks: string | null;
       depositPhp: number | null;
       durationMinutes: number | null;
+      isBookable: boolean | null;
     }>,
   ) =>
     fetchJson<{ ok: boolean }>(`/api/admin/clinics/${encodeURIComponent(clinicId)}/services`, {

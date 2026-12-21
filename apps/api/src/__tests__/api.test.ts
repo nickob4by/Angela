@@ -22,7 +22,7 @@ function makeBookingForm(overrides: Record<string, string | File> = {}): FormDat
   const form = new FormData();
   const defaults: Record<string, string | File> = {
     clinicId: 'clinic-downtown',
-    serviceId: 'srv-cleaning',
+    serviceId: 'srv-gen-prophylaxis',
     patientName: 'Maria Cruz',
     patientEmail: 'maria@example.com',
     patientPhone: '09171234567',
@@ -231,17 +231,22 @@ describe('Dental Appointment API', () => {
               WHERE clinic_id = 'clinic-downtown' AND day_of_week = 1`,
         args: [],
       });
-      // Add a 15-minute quick check service
+      // Add a 15-minute quick check service and opt it in for Downtown
       await db.execute({
-        sql: `INSERT INTO services (id, name, description, duration_minutes, price_php, deposit_php, is_active, sort_order)
-              VALUES ('srv-quick', 'Quick Check', 'Fast check', 15, 300, 100, 1, 9)`,
+        sql: `INSERT INTO services (id, category, name, description, duration_minutes, price_php, deposit_php, is_bookable, is_active, sort_order)
+              VALUES ('srv-quick', 'General', 'Quick Check', 'Fast check', 15, 300, 100, 1, 1, 99)`,
+        args: [],
+      });
+      await db.execute({
+        sql: `INSERT INTO clinic_services (clinic_id, service_id, is_available, duration_minutes)
+              VALUES ('clinic-downtown', 'srv-quick', 1, 15)`,
         args: [],
       });
 
-      // Book a 60-minute Cleaning at 10:00 (should block 10:00-11:00)
+      // Book a 60-minute Complicated Extraction at 10:00 (should block 10:00-11:00)
       const res1 = await app.request('/api/appointments', {
         method: 'POST',
-        body: makeBookingForm({ serviceId: 'srv-cleaning', startTime: '10:00' }),
+        body: makeBookingForm({ serviceId: 'srv-gen-extraction-complicated', startTime: '10:00' }),
       });
       expect(res1.status).toBe(201);
 
@@ -269,7 +274,7 @@ describe('Dental Appointment API', () => {
     }
   });
 
-  it('supports per-clinic service overrides, price snapshots, and date-first month availability', async () => {
+  it('supports opt-in per-clinic services, bookableOnly add-on filtering, price ranges, and snapshots', async () => {
     const { app, dir } = await setup();
     try {
       const loginRes = await app.request('/api/admin/login', {
@@ -279,8 +284,39 @@ describe('Dental Appointment API', () => {
       });
       const { token } = await loginRes.json();
 
-      // Configure Downtown: custom cleaning price/deposit, disable whitening
-      const putRes = await app.request('/api/admin/clinics/clinic-downtown/services', {
+      // Clinic 2 has NO services opted in by default
+      const northInitialRes = await app.request('/api/services?clinicId=clinic-north');
+      const northInitial = await northInitialRes.json();
+      expect(northInitial.services.length).toBe(0);
+
+      // Clinic 1 pricelist has all 55 items, while bookableOnly omits 3 add-ons
+      const dtAllRes = await app.request('/api/services?clinicId=clinic-downtown');
+      const dtAll = await dtAllRes.json();
+      expect(dtAll.services.length).toBe(55);
+
+      const dtBookableRes = await app.request('/api/services?clinicId=clinic-downtown&bookableOnly=1');
+      const dtBookable = await dtBookableRes.json();
+      expect(dtBookable.services.length).toBe(52);
+      expect(dtBookable.services.some((s: { id: string }) => s.id === 'srv-dent-metal-clasp')).toBe(false);
+
+      // Price ranges, units, and remarks are preserved on catalog items
+      const compExtraction = dtAll.services.find(
+        (s: { id: string }) => s.id === 'srv-gen-extraction-complicated',
+      );
+      expect(compExtraction.pricePhp).toBe(1500);
+      expect(compExtraction.priceMaxPhp).toBe(3000);
+      const ortho = dtAll.services.find((s: { id: string }) => s.id === 'srv-ortho-braces');
+      expect(ortho.remarks).toBe('8k DP (1500 monthly)');
+
+      // Booking a pricelist-only add-on fails with 400
+      const addonBookRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({ serviceId: 'srv-dent-metal-clasp' }),
+      });
+      expect(addonBookRes.status).toBe(400);
+
+      // Configure Downtown override & opt-in prophylaxis on North at base price 1500
+      const putDtRes = await app.request('/api/admin/clinics/clinic-downtown/services', {
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -289,57 +325,93 @@ describe('Dental Appointment API', () => {
         body: JSON.stringify({
           services: [
             {
-              serviceId: 'srv-cleaning',
+              serviceId: 'srv-gen-prophylaxis',
               isAvailable: true,
               pricePhp: 1800,
+              priceMaxPhp: 2200,
+              priceUnit: 'Minimum',
+              remarks: 'updated note',
               depositPhp: 600,
               durationMinutes: 45,
+              isBookable: true,
             },
             {
-              serviceId: 'srv-whitening',
+              serviceId: 'srv-aes-whitening',
               isAvailable: false,
               pricePhp: null,
+              priceMaxPhp: null,
+              priceUnit: null,
+              remarks: null,
               depositPhp: null,
               durationMinutes: null,
+              isBookable: null,
             },
           ],
         }),
       });
-      expect(putRes.status).toBe(200);
+      expect(putDtRes.status).toBe(200);
+
+      await app.request('/api/admin/clinics/clinic-north/services', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          services: [
+            {
+              serviceId: 'srv-gen-prophylaxis',
+              isAvailable: true,
+              pricePhp: 1500,
+              priceMaxPhp: null,
+              priceUnit: null,
+              remarks: null,
+              depositPhp: 400,
+              durationMinutes: 45,
+              isBookable: true,
+            },
+          ],
+        }),
+      });
 
       // Clinic-scoped services reflect overrides & exclusions
       const dtServicesRes = await app.request('/api/services?clinicId=clinic-downtown');
       const dtServicesData = await dtServicesRes.json();
-      expect(dtServicesData.services.some((s: { id: string }) => s.id === 'srv-whitening')).toBe(false);
-      const dtCleaning = dtServicesData.services.find((s: { id: string }) => s.id === 'srv-cleaning');
+      expect(dtServicesData.services.some((s: { id: string }) => s.id === 'srv-aes-whitening')).toBe(false);
+      const dtCleaning = dtServicesData.services.find(
+        (s: { id: string }) => s.id === 'srv-gen-prophylaxis',
+      );
       expect(dtCleaning.pricePhp).toBe(1800);
+      expect(dtCleaning.priceMaxPhp).toBe(2200);
       expect(dtCleaning.depositPhp).toBe(600);
       expect(dtCleaning.durationMinutes).toBe(45);
 
-      // Global catalog exposes price range across active clinics
+      // Global catalog exposes price range across active opted-in clinics (1500..2200)
       const allServicesRes = await app.request('/api/services');
       const allServicesData = await allServicesRes.json();
-      const globalCleaning = allServicesData.services.find((s: { id: string }) => s.id === 'srv-cleaning');
+      const globalCleaning = allServicesData.services.find(
+        (s: { id: string }) => s.id === 'srv-gen-prophylaxis',
+      );
       expect(globalCleaning.minPricePhp).toBe(1500);
-      expect(globalCleaning.maxPricePhp).toBe(1800);
+      expect(globalCleaning.maxPricePhp).toBe(2200);
 
       // Booking an unavailable service at Downtown fails with 400
       const unavailRes = await app.request('/api/appointments', {
         method: 'POST',
-        body: makeBookingForm({ serviceId: 'srv-whitening' }),
+        body: makeBookingForm({ serviceId: 'srv-aes-whitening' }),
       });
       expect(unavailRes.status).toBe(400);
 
-      // Booking cleaning at Downtown snapshots the 1800 / 600 override
+      // Booking prophylaxis at Downtown snapshots the 1800 / 600 override
       const bookRes = await app.request('/api/appointments', {
         method: 'POST',
-        body: makeBookingForm({ serviceId: 'srv-cleaning', startTime: '10:00' }),
+        body: makeBookingForm({ serviceId: 'srv-gen-prophylaxis', startTime: '10:00' }),
       });
       expect(bookRes.status).toBe(201);
       const bookData = await bookRes.json();
       expect(bookData.appointment.depositPhp).toBe(600);
 
-      // Changing Downtown cleaning price later must NOT rewrite existing appointment snapshot
+      // Changing Downtown price later must NOT rewrite existing appointment snapshot
       await app.request('/api/admin/clinics/clinic-downtown/services', {
         method: 'PUT',
         headers: {
@@ -349,11 +421,15 @@ describe('Dental Appointment API', () => {
         body: JSON.stringify({
           services: [
             {
-              serviceId: 'srv-cleaning',
+              serviceId: 'srv-gen-prophylaxis',
               isAvailable: true,
               pricePhp: 2500,
+              priceMaxPhp: null,
+              priceUnit: null,
+              remarks: null,
               depositPhp: 900,
               durationMinutes: 45,
+              isBookable: true,
             },
           ],
         }),

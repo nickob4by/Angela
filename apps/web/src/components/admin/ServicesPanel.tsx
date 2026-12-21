@@ -1,15 +1,21 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Clock, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Clock, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { SERVICE_CATEGORIES } from '../../config/clinic';
 import { api } from '../../lib/api';
 import type { Service } from '../../types';
 
 const EMPTY_SERVICE = {
+  category: 'General',
   name: '',
   description: '',
   durationMinutes: 60,
   pricePhp: 0,
+  priceMaxPhp: null as number | null,
+  priceUnit: '',
+  remarks: '',
   depositPhp: 0,
+  isBookable: true,
   isActive: true,
   sortOrder: 0,
 };
@@ -26,6 +32,8 @@ export function ServicesPanel({
   const [form, setForm] = useState(EMPTY_SERVICE);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -39,9 +47,40 @@ export function ServicesPanel({
     };
   }, [modalOpen]);
 
+  const categories = useMemo(() => {
+    const present = new Set(services.map((s) => s.category || 'General'));
+    const ordered: string[] = [];
+    for (const c of SERVICE_CATEGORIES) {
+      if (present.has(c)) ordered.push(c);
+    }
+    for (const c of present) {
+      if (!ordered.includes(c)) ordered.push(c);
+    }
+    return ordered;
+  }, [services]);
+
+  const filteredServices = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return services.filter((s) => {
+      const cat = s.category || 'General';
+      if (categoryFilter !== 'All' && cat !== categoryFilter) return false;
+      if (q) {
+        return (
+          s.name.toLowerCase().includes(q) ||
+          cat.toLowerCase().includes(q) ||
+          s.description.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [services, categoryFilter, searchQuery]);
+
   function openAddModal() {
     setEditingId(null);
-    setForm(EMPTY_SERVICE);
+    setForm({
+      ...EMPTY_SERVICE,
+      category: categoryFilter !== 'All' ? categoryFilter : 'General',
+    });
     setMessage('');
     setModalOpen(true);
   }
@@ -49,11 +88,16 @@ export function ServicesPanel({
   function openEditModal(s: Service) {
     setEditingId(s.id);
     setForm({
+      category: s.category || 'General',
       name: s.name,
       description: s.description,
       durationMinutes: s.durationMinutes,
       pricePhp: s.pricePhp,
+      priceMaxPhp: s.priceMaxPhp ?? null,
+      priceUnit: s.priceUnit ?? '',
+      remarks: s.remarks ?? '',
       depositPhp: s.depositPhp,
+      isBookable: s.isBookable !== false,
       isActive: s.isActive,
       sortOrder: s.sortOrder,
     });
@@ -95,13 +139,13 @@ export function ServicesPanel({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#1a1621] sm:text-3xl">
             Dental Services
           </h2>
           <p className="text-xs text-[#675f73]">
-            Manage treatment names, descriptions, and durations. Set pricing inside Clinics → Services &amp; Pricing.
+            Manage the master catalog ({services.length} items). Enable services &amp; set prices inside Clinics → Services &amp; Pricing.
           </p>
         </div>
 
@@ -115,18 +159,51 @@ export function ServicesPanel({
         </button>
       </div>
 
-      {/* Clean Service Cards Only */}
+      {/* Search & Category Filter */}
+      <div className="space-y-2.5">
+        <div className="relative max-w-sm">
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#8a8098]" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter services..."
+            className="min-h-[40px] w-full rounded-full border border-[#e2d9ef] bg-white pr-4 pl-9 text-xs text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+          />
+        </div>
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {['All', ...categories].map((cat) => {
+            const active = categoryFilter === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={`inline-flex min-h-[34px] shrink-0 items-center rounded-full px-3 text-[11px] font-semibold transition ${
+                  active
+                    ? 'bg-[#1a1621] text-white'
+                    : 'border border-[#e2d9ef] bg-white text-[#524861] hover:bg-[#f1ebf8]'
+                }`}
+              >
+                {cat}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Service Cards */}
       <div className="grid gap-3 sm:grid-cols-2">
-        {services.map((s) => (
+        {filteredServices.map((s) => (
           <div
             key={s.id}
             className="flex items-start justify-between gap-3 rounded-2xl border border-[#e6def2] bg-white p-4 shadow-xs sm:p-5"
           >
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="font-display text-xl font-semibold leading-tight text-[#1a1621]">
-                  {s.name}
-                </h4>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-full bg-[#efe7f9] px-2 py-0.5 text-[10px] font-semibold text-[#603890]">
+                  {s.category || 'General'}
+                </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                     s.isActive
@@ -136,11 +213,28 @@ export function ServicesPanel({
                 >
                   {s.isActive ? 'Active' : 'Hidden'}
                 </span>
+                {s.isBookable === false && (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                    Add-on only
+                  </span>
+                )}
               </div>
-              <p className="mt-1 line-clamp-2 text-xs text-[#675f73]">{s.description}</p>
-              <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#f1ebf8] px-2.5 py-0.5 text-[11px] font-semibold text-[#6b3fa0]">
-                <Clock className="h-3 w-3" /> {s.durationMinutes} min
-              </p>
+              <h4 className="mt-1.5 font-display text-xl font-semibold leading-tight text-[#1a1621]">
+                {s.name}
+              </h4>
+              {s.description && (
+                <p className="mt-1 line-clamp-2 text-xs text-[#675f73]">{s.description}</p>
+              )}
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#f1ebf8] px-2.5 py-0.5 text-[11px] font-semibold text-[#6b3fa0]">
+                  <Clock className="h-3 w-3" /> {s.durationMinutes} min
+                </span>
+                {s.priceUnit && (
+                  <span className="rounded-full bg-[#faf7fc] px-2 py-0.5 text-[10px] font-medium text-[#5b5267] ring-1 ring-[#e6def2]">
+                    {s.priceUnit}
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="flex shrink-0 gap-1.5">
@@ -165,7 +259,7 @@ export function ServicesPanel({
         ))}
       </div>
 
-      {/* Add / Edit Service Pop-up Modal (matches Clinics & Booking Modals) */}
+      {/* Add / Edit Service Pop-up Modal */}
       <AnimatePresence>
         {modalOpen && (
           <motion.div
@@ -186,7 +280,6 @@ export function ServicesPanel({
               onClick={(e) => e.stopPropagation()}
               className="flex max-h-[85vh] max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-white text-[#1c1824] shadow-2xl sm:max-w-lg sm:rounded-3xl"
             >
-              {/* Pinned Header */}
               <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#ece5f5] px-5 pt-5 pb-3.5 sm:px-6">
                 <div>
                   <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#6b3fa0]">
@@ -207,11 +300,30 @@ export function ServicesPanel({
                 </button>
               </div>
 
-              {/* Scrollable Body */}
               <div
                 data-lenis-prevent
                 className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6"
               >
+                <div>
+                  <label className="block text-xs font-semibold text-[#4f475b]">
+                    Category *
+                  </label>
+                  <input
+                    required
+                    type="text"
+                    list="service-categories-list"
+                    value={form.category}
+                    onChange={(e) => setForm({ ...form, category: e.target.value })}
+                    placeholder="e.g. General, Orthodontics, X-Ray"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3 text-sm focus:border-[#6b3fa0] focus:outline-none"
+                  />
+                  <datalist id="service-categories-list">
+                    {SERVICE_CATEGORIES.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </div>
+
                 <div>
                   <label className="block text-xs font-semibold text-[#4f475b]">
                     Service Name *
@@ -221,7 +333,7 @@ export function ServicesPanel({
                     type="text"
                     value={form.name}
                     onChange={(e) => setForm({ ...form, name: e.target.value })}
-                    placeholder="e.g. Oral Prophylaxis (Cleaning)"
+                    placeholder="e.g. Oral Prophylaxis"
                     className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3 text-sm focus:border-[#6b3fa0] focus:outline-none"
                   />
                 </div>
@@ -239,38 +351,75 @@ export function ServicesPanel({
                   />
                 </div>
 
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#4f475b]">
+                      Duration (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      min={15}
+                      max={240}
+                      value={form.durationMinutes}
+                      onChange={(e) =>
+                        setForm({ ...form, durationMinutes: Number(e.target.value) })
+                      }
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3 text-sm focus:border-[#6b3fa0] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#4f475b]">
+                      Default Unit / Basis
+                    </label>
+                    <input
+                      type="text"
+                      value={form.priceUnit}
+                      onChange={(e) => setForm({ ...form, priceUnit: e.target.value })}
+                      placeholder="e.g. per arch, per surface"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3 text-sm focus:border-[#6b3fa0] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-semibold text-[#4f475b]">
-                    Duration (Minutes)
+                    Default Remarks
                   </label>
                   <input
-                    type="number"
-                    min={15}
-                    max={240}
-                    value={form.durationMinutes}
-                    onChange={(e) =>
-                      setForm({ ...form, durationMinutes: Number(e.target.value) })
-                    }
-                    className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3 text-sm focus:border-[#6b3fa0] focus:outline-none sm:w-44"
+                    type="text"
+                    value={form.remarks}
+                    onChange={(e) => setForm({ ...form, remarks: e.target.value })}
+                    placeholder="e.g. case to case, 8k DP (1500 monthly)"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3 text-sm focus:border-[#6b3fa0] focus:outline-none"
                   />
                 </div>
 
-                <label className="flex items-center gap-2 text-sm text-[#3c3349]">
-                  <input
-                    type="checkbox"
-                    checked={form.isActive}
-                    onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
-                    className="h-4 w-4 accent-[#6b3fa0]"
-                  />
-                  Active & bookable
-                </label>
+                <div className="space-y-2.5 rounded-2xl bg-[#faf7fc] p-3.5 ring-1 ring-[#ece5f5]">
+                  <label className="flex items-center gap-2 text-sm text-[#3c3349]">
+                    <input
+                      type="checkbox"
+                      checked={form.isActive}
+                      onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                      className="h-4 w-4 accent-[#6b3fa0]"
+                    />
+                    Active in catalog
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-[#3c3349]">
+                    <input
+                      type="checkbox"
+                      checked={form.isBookable}
+                      onChange={(e) => setForm({ ...form, isBookable: e.target.checked })}
+                      className="h-4 w-4 accent-[#6b3fa0]"
+                    />
+                    Bookable online (uncheck for pricelist add-ons)
+                  </label>
+                </div>
 
                 {message && (
                   <p className="rounded-xl bg-[#f1ebf8] px-3 py-2 text-xs text-[#482770]">{message}</p>
                 )}
               </div>
 
-              {/* Pinned Footer */}
               <div className="pb-safe flex shrink-0 items-center gap-2 border-t border-[#ece5f5] bg-white px-5 pt-3 pb-4 sm:px-6 sm:pb-5">
                 <button
                   type="button"

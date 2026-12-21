@@ -8,7 +8,7 @@ import { seedDefaults } from '../seed.js';
 import { createLocalProofStorage, isSafeProofKey } from '../storage.js';
 
 describe('database schema & cross-clinic slot lock', () => {
-  it('creates all 6 tables and seeds multi-clinic defaults', async () => {
+  it('creates all 9 tables and seeds multi-clinic defaults with Dr. Dental Care Center pricelist', async () => {
     const db = createDb(':memory:');
     await initSchema(db);
     await seedDefaults(db);
@@ -29,8 +29,22 @@ describe('database schema & cross-clinic slot lock', () => {
       'services',
     ]);
 
-    const clinics = await db.execute('SELECT id FROM clinics');
+    const clinics = await db.execute('SELECT id, name FROM clinics ORDER BY sort_order ASC');
     expect(clinics.rows.length).toBe(2);
+    expect(String(clinics.rows[0].name)).toBe('Dr. Dental Care Center');
+
+    const services = await db.execute('SELECT COUNT(*) AS count FROM services');
+    expect(Number(services.rows[0].count)).toBe(55);
+
+    const clinic1Enabled = await db.execute(
+      `SELECT COUNT(*) AS count FROM clinic_services WHERE clinic_id = 'clinic-downtown' AND is_available = 1`,
+    );
+    expect(Number(clinic1Enabled.rows[0].count)).toBe(55);
+
+    const clinic2Enabled = await db.execute(
+      `SELECT COUNT(*) AS count FROM clinic_services WHERE clinic_id = 'clinic-north' AND is_available = 1`,
+    );
+    expect(Number(clinic2Enabled.rows[0].count)).toBe(0);
   });
 
   it('prevents double-booking the same date+time even across different clinics', async () => {
@@ -42,7 +56,7 @@ describe('database schema & cross-clinic slot lock', () => {
       sql: `INSERT INTO appointments (
               id, reference_code, clinic_id, service_id, patient_name, patient_email, patient_phone,
               appointment_date, start_time, status, payment_proof_key
-            ) VALUES ('a1', 'REF-1', 'clinic-downtown', 'srv-cleaning', 'Ana', 'ana@example.com', '09171112222',
+            ) VALUES ('a1', 'REF-1', 'clinic-downtown', 'srv-gen-prophylaxis', 'Ana', 'ana@example.com', '09171112222',
               '2026-12-22', '10:00', 'pending', '11111111-1111-4111-8111-111111111111.jpg')`,
       args: [],
     });
@@ -52,7 +66,7 @@ describe('database schema & cross-clinic slot lock', () => {
         sql: `INSERT INTO appointments (
                 id, reference_code, clinic_id, service_id, patient_name, patient_email, patient_phone,
                 appointment_date, start_time, status, payment_proof_key
-              ) VALUES ('a2', 'REF-2', 'clinic-north', 'srv-consult', 'Ben', 'ben@example.com', '09173334444',
+              ) VALUES ('a2', 'REF-2', 'clinic-north', 'srv-gen-consultation', 'Ben', 'ben@example.com', '09173334444',
                 '2026-12-22', '10:00', 'pending', '22222222-2222-4222-8222-222222222222.jpg')`,
         args: [],
       }),
@@ -69,7 +83,7 @@ describe('database schema & cross-clinic slot lock', () => {
         sql: `INSERT INTO appointments (
                 id, reference_code, clinic_id, service_id, patient_name, patient_email, patient_phone,
                 appointment_date, start_time, status, payment_proof_key
-              ) VALUES ('a2', 'REF-2', 'clinic-north', 'srv-consult', 'Ben', 'ben@example.com', '09173334444',
+              ) VALUES ('a2', 'REF-2', 'clinic-north', 'srv-gen-consultation', 'Ben', 'ben@example.com', '09173334444',
                 '2026-12-22', '10:00', 'pending', '22222222-2222-4222-8222-222222222222.jpg')`,
         args: [],
       }),

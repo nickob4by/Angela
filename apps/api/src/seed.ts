@@ -1,4 +1,8 @@
 import type { Client } from '@libsql/client';
+import { DR_DENTAL_CARE_CENTER_CATALOG } from './catalog.js';
+
+export const CLINIC_1_ID = 'clinic-downtown';
+export const CLINIC_1_NAME = 'Dr. Dental Care Center';
 
 export async function seedDefaultClinicRules(db: Client, clinicId: string, openDays: number[]): Promise<void> {
   for (let day = 0; day <= 6; day++) {
@@ -16,8 +20,8 @@ export async function seedDefaults(db: Client): Promise<void> {
   if (Number(clinicCount.rows[0]?.count ?? 0) === 0) {
     const clinics = [
       {
-        id: 'clinic-downtown',
-        name: 'Downtown Dental Suite',
+        id: CLINIC_1_ID,
+        name: CLINIC_1_NAME,
         address: 'Unit 302, Medical Plaza, Davao City',
         phone: '+63 917 000 1001',
         map_url: '',
@@ -49,69 +53,56 @@ export async function seedDefaults(db: Client): Promise<void> {
 
   const serviceCount = await db.execute('SELECT COUNT(*) AS count FROM services');
   if (Number(serviceCount.rows[0]?.count ?? 0) === 0) {
-    const services = [
-      {
-        id: 'srv-consult',
-        name: 'Comprehensive Dental Checkup',
-        description: 'Full oral examination, digital screening notes, and personalized treatment plan.',
-        duration_minutes: 30,
-        price_php: 800,
-        deposit_php: 300,
-        sort_order: 1,
-      },
-      {
-        id: 'srv-cleaning',
-        name: 'Oral Prophylaxis (Cleaning)',
-        description: 'Gentle ultrasonic scaling and polishing to remove plaque, tartar, and surface stains.',
-        duration_minutes: 60,
-        price_php: 1500,
-        deposit_php: 500,
-        sort_order: 2,
-      },
-      {
-        id: 'srv-whitening',
-        name: 'In-Clinic Teeth Whitening',
-        description: 'Controlled, enamel-safe brightening treatment designed for immediate, natural radiance.',
-        duration_minutes: 60,
-        price_php: 6500,
-        deposit_php: 1000,
-        sort_order: 3,
-      },
-      {
-        id: 'srv-filling',
-        name: 'Composite Tooth Restoration',
-        description: 'Tooth-colored aesthetic fillings that seamlessly restore shape, strength, and bite.',
-        duration_minutes: 60,
-        price_php: 2200,
-        deposit_php: 500,
-        sort_order: 4,
-      },
-      {
-        id: 'srv-ortho',
-        name: 'Braces & Aligner Consultation',
-        description: 'Alignment evaluation, spacing analysis, and flexible monthly treatment planning.',
-        duration_minutes: 45,
-        price_php: 1000,
-        deposit_php: 300,
-        sort_order: 5,
-      },
-      {
-        id: 'srv-extraction',
-        name: 'Gentle Tooth Extraction',
-        description: 'Comfort-focused removal with local anesthesia and clear post-procedure recovery guidance.',
-        duration_minutes: 60,
-        price_php: 2500,
-        deposit_php: 500,
-        sort_order: 6,
-      },
-    ];
-
-    for (const s of services) {
+    for (const s of DR_DENTAL_CARE_CENTER_CATALOG) {
       await db.execute({
-        sql: `INSERT INTO services (id, name, description, duration_minutes, price_php, deposit_php, is_active, sort_order)
-              VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
-        args: [s.id, s.name, s.description, s.duration_minutes, s.price_php, s.deposit_php, s.sort_order],
+        sql: `INSERT INTO services (
+                id, category, name, description, duration_minutes,
+                price_php, price_max_php, price_unit, remarks, deposit_php,
+                is_bookable, is_active, sort_order
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+        args: [
+          s.id,
+          s.category,
+          s.name,
+          s.description,
+          s.durationMinutes,
+          s.pricePhp,
+          s.priceMaxPhp,
+          s.priceUnit,
+          s.remarks,
+          s.depositPhp,
+          s.isBookable ? 1 : 0,
+          s.sortOrder,
+        ],
       });
+    }
+
+    // Opt-in all catalog items explicitly for Dr. Dental Care Center (clinic 1) only.
+    const clinic1 = await db.execute({
+      sql: `SELECT id FROM clinics WHERE id = ?`,
+      args: [CLINIC_1_ID],
+    });
+    if (clinic1.rows[0]) {
+      for (const s of DR_DENTAL_CARE_CENTER_CATALOG) {
+        await db.execute({
+          sql: `INSERT OR IGNORE INTO clinic_services (
+                  clinic_id, service_id, is_available,
+                  price_php, price_max_php, price_unit, remarks,
+                  deposit_php, duration_minutes, is_bookable
+                ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            CLINIC_1_ID,
+            s.id,
+            s.pricePhp,
+            s.priceMaxPhp,
+            s.priceUnit,
+            s.remarks,
+            s.depositPhp,
+            s.durationMinutes,
+            s.isBookable ? 1 : 0,
+          ],
+        });
+      }
     }
   }
 }

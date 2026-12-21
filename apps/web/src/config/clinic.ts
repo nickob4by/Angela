@@ -33,12 +33,32 @@ export const FULL_DAY_NAMES = [
   'Saturday',
 ] as const;
 
+export const SERVICE_CATEGORIES = [
+  'General',
+  'Restorative',
+  'Endodontics',
+  'Odontectomy',
+  'Prosthodontics (Crowns and Bridges)',
+  'Dentures',
+  'Aesthetic Dentistry',
+  'Orthodontics',
+  'X-Ray',
+] as const;
+
 export function formatPhp(amount: number): string {
   return new Intl.NumberFormat('en-PH', {
     style: 'currency',
     currency: 'PHP',
     maximumFractionDigits: 0,
   }).format(amount);
+}
+
+export function formatPriceRange(minPhp: number, maxPhp?: number | null): string {
+  if (minPhp <= 0 && (!maxPhp || maxPhp <= 0)) return 'Ask clinic';
+  if (maxPhp && maxPhp > minPhp) {
+    return `${formatPhp(minPhp)}–${formatPhp(maxPhp)}`;
+  }
+  return formatPhp(minPhp);
 }
 
 export function formatTimeLabel(hhmm: string): string {

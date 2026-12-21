@@ -11,11 +11,13 @@ import {
   ImagePlus,
   Loader2,
   MapPin,
+  Search,
   X,
 } from 'lucide-react';
 import {
   DAY_NAMES,
   formatPhp,
+  formatPriceRange,
   formatTimeLabel,
   summarizeOpenDays,
 } from '../config/clinic';
@@ -86,6 +88,7 @@ export function BookingSection({
   const [error, setError] = useState<string>('');
   const [confirmation, setConfirmation] = useState<BookingConfirmation | null>(null);
   const [servicePickerOpen, setServicePickerOpen] = useState(false);
+  const [serviceSearch, setServiceSearch] = useState('');
 
   const todayStr = useMemo(() => {
     const d = new Date();
@@ -134,7 +137,7 @@ export function BookingSection({
 
   const selectedClinic = clinics.find((c) => c.id === selectedClinicId) ?? null;
 
-  // Load clinic-specific services & pricing whenever clinic changes
+  // Load clinic-specific bookable services & pricing whenever clinic changes
   useEffect(() => {
     if (!selectedClinicId) {
       setClinicServices([]);
@@ -143,7 +146,7 @@ export function BookingSection({
     let cancelled = false;
     setLoadingClinicServices(true);
     api
-      .getServices(selectedClinicId)
+      .getServices(selectedClinicId, { bookableOnly: true })
       .then((res) => {
         if (cancelled) return;
         setClinicServices(res.services);
@@ -167,7 +170,38 @@ export function BookingSection({
     }
   }, [clinicServices, selectedServiceId, onSelectService]);
 
-  const activeServices = selectedClinicId ? clinicServices : services;
+  const activeServices = selectedClinicId
+    ? clinicServices
+    : services.filter((s) => s.isBookable !== false);
+
+  const groupedActiveServices = useMemo(() => {
+    const map = new Map<string, Service[]>();
+    for (const s of activeServices) {
+      const cat = s.category || 'General';
+      const list = map.get(cat) ?? [];
+      list.push(s);
+      map.set(cat, list);
+    }
+    return Array.from(map.entries());
+  }, [activeServices]);
+
+  const filteredGroupedServices = useMemo(() => {
+    const q = serviceSearch.trim().toLowerCase();
+    if (!q) return groupedActiveServices;
+    const result: Array<[string, Service[]]> = [];
+    for (const [cat, items] of groupedActiveServices) {
+      const matches = items.filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          cat.toLowerCase().includes(q) ||
+          (s.priceUnit ?? '').toLowerCase().includes(q) ||
+          (s.remarks ?? '').toLowerCase().includes(q),
+      );
+      if (matches.length > 0) result.push([cat, matches]);
+    }
+    return result;
+  }, [groupedActiveServices, serviceSearch]);
+
   const selectedService =
     activeServices.find((s) => s.id === selectedServiceId) ?? activeServices[0] ?? null;
 
@@ -310,13 +344,13 @@ export function BookingSection({
     try {
       const res = await api.createAppointment(form);
       setConfirmation(res.appointment);
-      await Promise.all([loadMonth(), loadSlots(selectedClinicId, selectedDate)]);
+      await Promise.all([loadMonth(), loadSlots(selectedClinicId, selectedDate, selectedService?.id)]);
     } catch (err: unknown) {
       const e2 = err as Error & { status?: number };
       setError(e2.message || 'Could not submit booking.');
       if (e2.status === 409) {
         setSelectedTime('');
-        await Promise.all([loadSlots(selectedClinicId, selectedDate), loadMonth()]);
+        await Promise.all([loadSlots(selectedClinicId, selectedDate, selectedService?.id), loadMonth()]);
         setStep(2);
       }
     } finally {
@@ -806,12 +840,25 @@ export function BookingSection({
                             }}
                             className="mt-1.5 min-h-[48px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3.5 text-sm font-medium text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
                           >
-                            {activeServices.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name} — {formatPhp(s.pricePhp)} (Deposit {formatPhp(s.depositPhp)})
-                              </option>
+                            {groupedActiveServices.map(([category, items]) => (
+                              <optgroup key={category} label={category}>
+                                {items.map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.name} — {formatPriceRange(s.pricePhp, s.priceMaxPhp)}
+                                    {s.priceUnit ? ` (${s.priceUnit})` : ''}
+                                    {s.depositPhp > 0 ? ` · Deposit ${formatPhp(s.depositPhp)}` : ''}
+                                  </option>
+                                ))}
+                              </optgroup>
                             ))}
                           </select>
+                        )}
+                        {selectedService && (selectedService.priceUnit || selectedService.remarks) && (
+                          <p className="mt-1.5 text-[11px] text-[#655d73]">
+                            {[selectedService.priceUnit, selectedService.remarks]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
                         )}
                       </div>
 
@@ -916,8 +963,11 @@ export function BookingSection({
                                 </p>
                                 {selectedService && (
                                   <p className="mt-0.5 text-[11px] text-[#655d73]">
-                                    {formatPhp(selectedService.pricePhp)} · Deposit{' '}
-                                    {formatPhp(selectedService.depositPhp)}
+                                    {formatPriceRange(selectedService.pricePhp, selectedService.priceMaxPhp)}
+                                    {selectedService.priceUnit ? ` · ${selectedService.priceUnit}` : ''}
+                                    {selectedService.depositPhp > 0
+                                      ? ` · Deposit ${formatPhp(selectedService.depositPhp)}`
+                                      : ''}
                                   </p>
                                 )}
                               </div>
@@ -935,36 +985,71 @@ export function BookingSection({
                                   animate={{ opacity: 1, y: 0 }}
                                   exit={{ opacity: 0, y: -4 }}
                                   transition={{ duration: 0.16 }}
-                                  className="mt-1.5 space-y-1.5 rounded-xl border border-[#e0d4f2] bg-white p-1.5 shadow-sm"
+                                  className="mt-1.5 rounded-xl border border-[#e0d4f2] bg-white p-2 shadow-sm"
                                 >
-                                  {activeServices.map((s) => {
-                                    const active = s.id === selectedService?.id;
-                                    return (
-                                      <button
-                                        key={s.id}
-                                        type="button"
-                                        onClick={() => {
-                                          onSelectService(s.id);
-                                          setServicePickerOpen(false);
-                                        }}
-                                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition ${
-                                          active
-                                            ? 'bg-[#f3ecfb] text-[#4e2a79]'
-                                            : 'text-[#1c1824] hover:bg-[#faf7fc]'
-                                        }`}
-                                      >
-                                        <div className="min-w-0 flex-1">
-                                          <p className="text-xs font-semibold leading-snug">
-                                            {s.name}
+                                  <div className="relative mb-2">
+                                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#8a8098]" />
+                                    <input
+                                      type="search"
+                                      value={serviceSearch}
+                                      onChange={(e) => setServiceSearch(e.target.value)}
+                                      placeholder="Search treatments..."
+                                      className="min-h-[36px] w-full rounded-lg border border-[#e0d4f2] bg-[#faf7fc] pr-2.5 pl-8 text-xs text-[#1c1824] focus:border-[#6b3fa0] focus:outline-none"
+                                    />
+                                  </div>
+                                  <div
+                                    data-lenis-prevent
+                                    className="max-h-56 space-y-2 overflow-y-auto overscroll-contain pr-0.5"
+                                  >
+                                    {filteredGroupedServices.length === 0 ? (
+                                      <p className="py-4 text-center text-[11px] text-[#766d84]">
+                                        No matching treatments.
+                                      </p>
+                                    ) : (
+                                      filteredGroupedServices.map(([category, items]) => (
+                                        <div key={category} className="space-y-1">
+                                          <p className="px-2 pt-1 text-[10px] font-bold uppercase tracking-[0.12em] text-[#6b3fa0]">
+                                            {category}
                                           </p>
-                                          <p className="text-[11px] text-[#655d73]">
-                                            {formatPhp(s.pricePhp)} · Deposit {formatPhp(s.depositPhp)}
-                                          </p>
+                                          {items.map((s) => {
+                                            const active = s.id === selectedService?.id;
+                                            return (
+                                              <button
+                                                key={s.id}
+                                                type="button"
+                                                onClick={() => {
+                                                  onSelectService(s.id);
+                                                  setServicePickerOpen(false);
+                                                  setServiceSearch('');
+                                                }}
+                                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition ${
+                                                  active
+                                                    ? 'bg-[#f3ecfb] text-[#4e2a79]'
+                                                    : 'text-[#1c1824] hover:bg-[#faf7fc]'
+                                                }`}
+                                              >
+                                                <div className="min-w-0 flex-1">
+                                                  <p className="text-xs font-semibold leading-snug">
+                                                    {s.name}
+                                                  </p>
+                                                  <p className="text-[11px] text-[#655d73]">
+                                                    {formatPriceRange(s.pricePhp, s.priceMaxPhp)}
+                                                    {s.priceUnit ? ` · ${s.priceUnit}` : ''}
+                                                    {s.depositPhp > 0
+                                                      ? ` · Deposit ${formatPhp(s.depositPhp)}`
+                                                      : ''}
+                                                  </p>
+                                                </div>
+                                                {active && (
+                                                  <Check className="h-3.5 w-3.5 shrink-0 text-[#6b3fa0]" />
+                                                )}
+                                              </button>
+                                            );
+                                          })}
                                         </div>
-                                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#6b3fa0]" />}
-                                      </button>
-                                    );
-                                  })}
+                                      ))
+                                    )}
+                                  </div>
                                 </motion.div>
                               )}
                             </AnimatePresence>
@@ -973,8 +1058,18 @@ export function BookingSection({
 
                         <div className="border-t border-[#e1d5f3] pt-3">
                           <p className="font-semibold text-[#1c1824]">
-                            Deposit Due: {selectedService ? formatPhp(selectedService.depositPhp) : '—'}
+                            Deposit Due:{' '}
+                            {selectedService
+                              ? selectedService.depositPhp > 0
+                                ? formatPhp(selectedService.depositPhp)
+                                : 'To be confirmed by clinic'
+                              : '—'}
                           </p>
+                          {selectedService?.remarks && (
+                            <p className="mt-0.5 text-[11px] font-medium text-[#603890]">
+                              Clinic note: {selectedService.remarks}
+                            </p>
+                          )}
 
                           {selectedClinic?.qrCodeKey ? (
                             <div className="mt-2.5 flex flex-col items-center gap-2.5 rounded-2xl bg-white p-3.5 text-center ring-1 ring-[#e2d7f0] sm:flex-row sm:text-left">

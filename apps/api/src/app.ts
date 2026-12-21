@@ -59,11 +59,16 @@ const ClinicSchema = z.object({
 });
 
 const ServiceSchema = z.object({
+  category: z.string().trim().min(1).max(80).optional().default('General'),
   name: z.string().trim().min(2).max(120),
   description: z.string().trim().max(500).optional().default(''),
   durationMinutes: z.number().int().min(15).max(240),
   pricePhp: z.number().int().min(0).max(500000),
+  priceMaxPhp: z.number().int().min(0).max(500000).nullable().optional().default(null),
+  priceUnit: z.string().trim().max(120).optional().default(''),
+  remarks: z.string().trim().max(200).optional().default(''),
   depositPhp: z.number().int().min(0).max(500000),
+  isBookable: z.boolean().optional().default(true),
   isActive: z.boolean().optional().default(true),
   sortOrder: z.number().int().optional().default(0),
 });
@@ -95,8 +100,12 @@ const ClinicServicesUpdateSchema = z.object({
       serviceId: z.string().min(1),
       isAvailable: z.boolean(),
       pricePhp: z.number().int().min(0).max(500000).nullable().optional().default(null),
+      priceMaxPhp: z.number().int().min(0).max(500000).nullable().optional().default(null),
+      priceUnit: z.string().trim().max(120).nullable().optional().default(null),
+      remarks: z.string().trim().max(200).nullable().optional().default(null),
       depositPhp: z.number().int().min(0).max(500000).nullable().optional().default(null),
       durationMinutes: z.number().int().min(15).max(240).nullable().optional().default(null),
+      isBookable: z.boolean().nullable().optional().default(null),
     }),
   ),
 });
@@ -194,28 +203,41 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
   // --- Public: Services (optional ?clinicId= resolves per-clinic availability & pricing) ---
   app.get('/api/services', async (c) => {
     const clinicId = c.req.query('clinicId');
+    const bookableOnly = c.req.query('bookableOnly') === '1' || c.req.query('bookableOnly') === 'true';
+
     if (clinicId && clinicId !== 'all') {
       const res = await db.execute({
-        sql: `SELECT s.id, s.name, s.description,
+        sql: `SELECT s.id, s.category, s.name, s.description,
                      COALESCE(cs.duration_minutes, s.duration_minutes) AS duration_minutes,
                      COALESCE(cs.price_php, s.price_php) AS price_php,
+                     CASE WHEN cs.price_php IS NOT NULL THEN cs.price_max_php ELSE s.price_max_php END AS price_max_php,
+                     COALESCE(cs.price_unit, s.price_unit) AS price_unit,
+                     COALESCE(cs.remarks, s.remarks) AS remarks,
                      COALESCE(cs.deposit_php, s.deposit_php) AS deposit_php,
+                     COALESCE(cs.is_bookable, s.is_bookable) AS is_bookable,
                      s.is_active, s.sort_order
               FROM services s
               LEFT JOIN clinic_services cs
                 ON cs.service_id = s.id AND cs.clinic_id = ?
-              WHERE s.is_active = 1 AND COALESCE(cs.is_available, 1) = 1
+              WHERE s.is_active = 1
+                AND COALESCE(cs.is_available, 0) = 1
+                ${bookableOnly ? 'AND COALESCE(cs.is_bookable, s.is_bookable) = 1' : ''}
               ORDER BY s.sort_order ASC, s.name ASC`,
         args: [clinicId],
       });
       return c.json({
         services: res.rows.map((r) => ({
           id: String(r.id),
+          category: String(r.category ?? 'General'),
           name: String(r.name),
           description: String(r.description ?? ''),
           durationMinutes: Number(r.duration_minutes),
           pricePhp: Number(r.price_php),
+          priceMaxPhp: r.price_max_php === null ? null : Number(r.price_max_php),
+          priceUnit: String(r.price_unit ?? ''),
+          remarks: String(r.remarks ?? ''),
           depositPhp: Number(r.deposit_php),
+          isBookable: Number(r.is_bookable) === 1,
           isActive: Number(r.is_active) === 1,
           sortOrder: Number(r.sort_order),
         })),
@@ -224,14 +246,17 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
 
     const [servicesRes, clinicsRes, overridesRes] = await Promise.all([
       db.execute(
-        `SELECT id, name, description, duration_minutes, price_php, deposit_php, is_active, sort_order
+        `SELECT id, category, name, description, duration_minutes,
+                price_php, price_max_php, price_unit, remarks, deposit_php,
+                is_bookable, is_active, sort_order
          FROM services
          WHERE is_active = 1
          ORDER BY sort_order ASC, name ASC`,
       ),
       db.execute(`SELECT id, name FROM clinics WHERE is_active = 1 ORDER BY sort_order ASC, name ASC`),
       db.execute(
-        `SELECT clinic_id, service_id, is_available, price_php, deposit_php
+        `SELECT clinic_id, service_id, is_available, price_php, price_max_php,
+                price_unit, remarks, deposit_php, is_bookable
          FROM clinic_services`,
       ),
     ]);
@@ -239,13 +264,25 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
     const activeClinics = clinicsRes.rows.map((r) => ({ id: String(r.id), name: String(r.name) }));
     const overrideMap = new Map<
       string,
-      { isAvailable: boolean; pricePhp: number | null; depositPhp: number | null }
+      {
+        isAvailable: boolean;
+        pricePhp: number | null;
+        priceMaxPhp: number | null;
+        priceUnit: string | null;
+        remarks: string | null;
+        depositPhp: number | null;
+        isBookable: boolean | null;
+      }
     >();
     for (const o of overridesRes.rows) {
       overrideMap.set(`${String(o.clinic_id)}::${String(o.service_id)}`, {
         isAvailable: Number(o.is_available) === 1,
         pricePhp: o.price_php === null ? null : Number(o.price_php),
+        priceMaxPhp: o.price_max_php === null ? null : Number(o.price_max_php),
+        priceUnit: o.price_unit === null ? null : String(o.price_unit),
+        remarks: o.remarks === null ? null : String(o.remarks),
         depositPhp: o.deposit_php === null ? null : Number(o.deposit_php),
+        isBookable: o.is_bookable === null ? null : Number(o.is_bookable) === 1,
       });
     }
 
@@ -253,7 +290,11 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
       services: servicesRes.rows.map((r) => {
         const sid = String(r.id);
         const basePrice = Number(r.price_php);
+        const basePriceMax = r.price_max_php === null ? null : Number(r.price_max_php);
+        const baseUnit = String(r.price_unit ?? '');
+        const baseRemarks = String(r.remarks ?? '');
         const baseDeposit = Number(r.deposit_php);
+        const baseBookable = Number(r.is_bookable) === 1;
 
         const offeredPrices: number[] = [];
         const offeredDeposits: number[] = [];
@@ -262,37 +303,58 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
           clinicId: string;
           clinicName: string;
           pricePhp: number;
+          priceMaxPhp: number | null;
+          priceUnit: string;
+          remarks: string;
           depositPhp: number;
+          isBookable: boolean;
         }> = [];
 
         for (const clinic of activeClinics) {
           const ov = overrideMap.get(`${clinic.id}::${sid}`);
-          if (ov && !ov.isAvailable) continue;
-          const resolvedPrice = ov?.pricePhp ?? basePrice;
-          const resolvedDeposit = ov?.depositPhp ?? baseDeposit;
+          // Opt-in: only clinics explicitly enabled (is_available = 1) offer the service
+          if (!ov || !ov.isAvailable) continue;
+          const resolvedPrice = ov.pricePhp ?? basePrice;
+          const resolvedPriceMax = ov.pricePhp !== null ? ov.priceMaxPhp : basePriceMax;
+          const resolvedUnit = ov.priceUnit ?? baseUnit;
+          const resolvedRemarks = ov.remarks ?? baseRemarks;
+          const resolvedDeposit = ov.depositPhp ?? baseDeposit;
+          const resolvedBookable = ov.isBookable ?? baseBookable;
+          if (bookableOnly && !resolvedBookable) continue;
           offeredClinicIds.push(clinic.id);
           offeredPrices.push(resolvedPrice);
+          if (resolvedPriceMax !== null) offeredPrices.push(resolvedPriceMax);
           offeredDeposits.push(resolvedDeposit);
           clinicPricing.push({
             clinicId: clinic.id,
             clinicName: clinic.name,
             pricePhp: resolvedPrice,
+            priceMaxPhp: resolvedPriceMax,
+            priceUnit: resolvedUnit,
+            remarks: resolvedRemarks,
             depositPhp: resolvedDeposit,
+            isBookable: resolvedBookable,
           });
         }
 
         const minPricePhp = offeredPrices.length > 0 ? Math.min(...offeredPrices) : basePrice;
-        const maxPricePhp = offeredPrices.length > 0 ? Math.max(...offeredPrices) : basePrice;
+        const maxPricePhp =
+          offeredPrices.length > 0 ? Math.max(...offeredPrices) : (basePriceMax ?? basePrice);
         const minDepositPhp = offeredDeposits.length > 0 ? Math.min(...offeredDeposits) : baseDeposit;
         const maxDepositPhp = offeredDeposits.length > 0 ? Math.max(...offeredDeposits) : baseDeposit;
 
         return {
           id: sid,
+          category: String(r.category ?? 'General'),
           name: String(r.name),
           description: String(r.description ?? ''),
           durationMinutes: Number(r.duration_minutes),
           pricePhp: basePrice,
+          priceMaxPhp: basePriceMax,
+          priceUnit: baseUnit,
+          remarks: baseRemarks,
           depositPhp: baseDeposit,
+          isBookable: baseBookable,
           minPricePhp,
           maxPricePhp,
           minDepositPhp,
@@ -431,7 +493,8 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
 
     const serviceRes = await db.execute({
       sql: `SELECT s.id, s.name,
-                   COALESCE(cs.is_available, 1) AS is_available,
+                   COALESCE(cs.is_available, 0) AS is_available,
+                   COALESCE(cs.is_bookable, s.is_bookable) AS is_bookable,
                    COALESCE(cs.duration_minutes, s.duration_minutes) AS duration_minutes,
                    COALESCE(cs.price_php, s.price_php) AS price_php,
                    COALESCE(cs.deposit_php, s.deposit_php) AS deposit_php
@@ -446,6 +509,9 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
     }
     if (Number(serviceRes.rows[0].is_available) !== 1) {
       return c.json({ error: 'Selected service is not offered at this clinic.' }, 400);
+    }
+    if (Number(serviceRes.rows[0].is_bookable) !== 1) {
+      return c.json({ error: 'This item is a pricelist add-on and cannot be booked directly.' }, 400);
     }
 
     const serviceDuration = Number(serviceRes.rows[0].duration_minutes);
@@ -868,17 +934,24 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
   // --- Admin: Services CRUD ---
   app.get('/api/admin/services', async (c) => {
     const res = await db.execute(
-      `SELECT id, name, description, duration_minutes, price_php, deposit_php, is_active, sort_order
+      `SELECT id, category, name, description, duration_minutes,
+              price_php, price_max_php, price_unit, remarks, deposit_php,
+              is_bookable, is_active, sort_order
        FROM services ORDER BY sort_order ASC, name ASC`,
     );
     return c.json({
       services: res.rows.map((r) => ({
         id: String(r.id),
+        category: String(r.category ?? 'General'),
         name: String(r.name),
         description: String(r.description ?? ''),
         durationMinutes: Number(r.duration_minutes),
         pricePhp: Number(r.price_php),
+        priceMaxPhp: r.price_max_php === null ? null : Number(r.price_max_php),
+        priceUnit: String(r.price_unit ?? ''),
+        remarks: String(r.remarks ?? ''),
         depositPhp: Number(r.deposit_php),
+        isBookable: Number(r.is_bookable) === 1,
         isActive: Number(r.is_active) === 1,
         sortOrder: Number(r.sort_order),
       })),
@@ -894,9 +967,26 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
     const id = `srv-${randomUUID().slice(0, 8)}`;
     const d = parsed.data;
     await db.execute({
-      sql: `INSERT INTO services (id, name, description, duration_minutes, price_php, deposit_php, is_active, sort_order)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      args: [id, d.name, d.description, d.durationMinutes, d.pricePhp, d.depositPhp, d.isActive ? 1 : 0, d.sortOrder],
+      sql: `INSERT INTO services (
+              id, category, name, description, duration_minutes,
+              price_php, price_max_php, price_unit, remarks, deposit_php,
+              is_bookable, is_active, sort_order
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        id,
+        d.category,
+        d.name,
+        d.description,
+        d.durationMinutes,
+        d.pricePhp,
+        d.priceMaxPhp,
+        d.priceUnit,
+        d.remarks,
+        d.depositPhp,
+        d.isBookable ? 1 : 0,
+        d.isActive ? 1 : 0,
+        d.sortOrder,
+      ],
     });
     return c.json({ id, ...d }, 201);
   });
@@ -911,9 +1001,25 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
     const d = parsed.data;
     const res = await db.execute({
       sql: `UPDATE services
-            SET name = ?, description = ?, duration_minutes = ?, price_php = ?, deposit_php = ?, is_active = ?, sort_order = ?
+            SET category = ?, name = ?, description = ?, duration_minutes = ?,
+                price_php = ?, price_max_php = ?, price_unit = ?, remarks = ?,
+                deposit_php = ?, is_bookable = ?, is_active = ?, sort_order = ?
             WHERE id = ?`,
-      args: [d.name, d.description, d.durationMinutes, d.pricePhp, d.depositPhp, d.isActive ? 1 : 0, d.sortOrder, id],
+      args: [
+        d.category,
+        d.name,
+        d.description,
+        d.durationMinutes,
+        d.pricePhp,
+        d.priceMaxPhp,
+        d.priceUnit,
+        d.remarks,
+        d.depositPhp,
+        d.isBookable ? 1 : 0,
+        d.isActive ? 1 : 0,
+        d.sortOrder,
+        id,
+      ],
     });
     if (res.rowsAffected === 0) {
       return c.json({ error: 'Service not found.' }, 404);
@@ -946,13 +1052,23 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
       return c.json({ error: 'Clinic not found.' }, 404);
     }
     const res = await db.execute({
-      sql: `SELECT s.id AS service_id, s.name AS service_name, s.is_active AS service_is_active,
-                   s.price_php AS base_price_php, s.deposit_php AS base_deposit_php,
+      sql: `SELECT s.id AS service_id, s.category AS service_category, s.name AS service_name,
+                   s.is_active AS service_is_active,
+                   s.price_php AS base_price_php,
+                   s.price_max_php AS base_price_max_php,
+                   s.price_unit AS base_price_unit,
+                   s.remarks AS base_remarks,
+                   s.deposit_php AS base_deposit_php,
                    s.duration_minutes AS base_duration_minutes,
-                   COALESCE(cs.is_available, 1) AS is_available,
+                   s.is_bookable AS base_is_bookable,
+                   COALESCE(cs.is_available, 0) AS is_available,
                    cs.price_php AS override_price_php,
+                   cs.price_max_php AS override_price_max_php,
+                   cs.price_unit AS override_price_unit,
+                   cs.remarks AS override_remarks,
                    cs.deposit_php AS override_deposit_php,
-                   cs.duration_minutes AS override_duration_minutes
+                   cs.duration_minutes AS override_duration_minutes,
+                   cs.is_bookable AS override_is_bookable
             FROM services s
             LEFT JOIN clinic_services cs
               ON cs.service_id = s.id AND cs.clinic_id = ?
@@ -962,16 +1078,25 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
     return c.json({
       services: res.rows.map((r) => ({
         serviceId: String(r.service_id),
+        serviceCategory: String(r.service_category ?? 'General'),
         serviceName: String(r.service_name),
         serviceIsActive: Number(r.service_is_active) === 1,
         basePricePhp: Number(r.base_price_php),
+        basePriceMaxPhp: r.base_price_max_php === null ? null : Number(r.base_price_max_php),
+        basePriceUnit: String(r.base_price_unit ?? ''),
+        baseRemarks: String(r.base_remarks ?? ''),
         baseDepositPhp: Number(r.base_deposit_php),
         baseDurationMinutes: Number(r.base_duration_minutes),
+        baseIsBookable: Number(r.base_is_bookable) === 1,
         isAvailable: Number(r.is_available) === 1,
         pricePhp: r.override_price_php === null ? null : Number(r.override_price_php),
+        priceMaxPhp: r.override_price_max_php === null ? null : Number(r.override_price_max_php),
+        priceUnit: r.override_price_unit === null ? null : String(r.override_price_unit),
+        remarks: r.override_remarks === null ? null : String(r.override_remarks),
         depositPhp: r.override_deposit_php === null ? null : Number(r.override_deposit_php),
         durationMinutes:
           r.override_duration_minutes === null ? null : Number(r.override_duration_minutes),
+        isBookable: r.override_is_bookable === null ? null : Number(r.override_is_bookable) === 1,
       })),
     });
   });
@@ -990,20 +1115,32 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
 
     for (const s of parsed.data.services) {
       await db.execute({
-        sql: `INSERT INTO clinic_services (clinic_id, service_id, is_available, price_php, deposit_php, duration_minutes)
-              VALUES (?, ?, ?, ?, ?, ?)
+        sql: `INSERT INTO clinic_services (
+                clinic_id, service_id, is_available,
+                price_php, price_max_php, price_unit, remarks,
+                deposit_php, duration_minutes, is_bookable
+              )
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(clinic_id, service_id) DO UPDATE SET
                 is_available = excluded.is_available,
                 price_php = excluded.price_php,
+                price_max_php = excluded.price_max_php,
+                price_unit = excluded.price_unit,
+                remarks = excluded.remarks,
                 deposit_php = excluded.deposit_php,
-                duration_minutes = excluded.duration_minutes`,
+                duration_minutes = excluded.duration_minutes,
+                is_bookable = excluded.is_bookable`,
         args: [
           clinicId,
           s.serviceId,
           s.isAvailable ? 1 : 0,
           s.pricePhp ?? null,
+          s.priceMaxPhp ?? null,
+          s.priceUnit ?? null,
+          s.remarks ?? null,
           s.depositPhp ?? null,
           s.durationMinutes ?? null,
+          s.isBookable === null || s.isBookable === undefined ? null : s.isBookable ? 1 : 0,
         ],
       });
     }

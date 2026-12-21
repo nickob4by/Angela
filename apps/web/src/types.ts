@@ -25,16 +25,25 @@ export interface ServiceClinicPricing {
   clinicId: string;
   clinicName: string;
   pricePhp: number;
+  priceMaxPhp?: number | null;
+  priceUnit?: string;
+  remarks?: string;
   depositPhp: number;
+  isBookable?: boolean;
 }
 
 export interface Service {
   id: string;
+  category: string;
   name: string;
   description: string;
   durationMinutes: number;
   pricePhp: number;
+  priceMaxPhp?: number | null;
+  priceUnit?: string;
+  remarks?: string;
   depositPhp: number;
+  isBookable?: boolean;
   minPricePhp?: number;
   maxPricePhp?: number;
   minDepositPhp?: number;
@@ -47,15 +56,24 @@ export interface Service {
 
 export interface ClinicServiceConfig {
   serviceId: string;
+  serviceCategory: string;
   serviceName: string;
   serviceIsActive: boolean;
   basePricePhp: number;
+  basePriceMaxPhp: number | null;
+  basePriceUnit: string;
+  baseRemarks: string;
   baseDepositPhp: number;
   baseDurationMinutes: number;
+  baseIsBookable: boolean;
   isAvailable: boolean;
   pricePhp: number | null;
+  priceMaxPhp: number | null;
+  priceUnit: string | null;
+  remarks: string | null;
   depositPhp: number | null;
   durationMinutes: number | null;
+  isBookable: boolean | null;
 }
 
 export type SlotStatus = 'open' | 'blocked' | 'pending' | 'confirmed';
