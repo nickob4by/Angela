@@ -18,6 +18,7 @@ import {
   formatPhp,
   formatPriceRange,
   formatTimeLabel,
+  getClinicTodayStr,
   summarizeOpenDays,
 } from '../config/clinic';
 import { api } from '../lib/api';
@@ -72,8 +73,8 @@ export function BookingSection({
   const [clinicServices, setClinicServices] = useState<Service[]>([]);
   const [loadingClinicServices, setLoadingClinicServices] = useState(false);
   const [viewMonth, setViewMonth] = useState<Date>(() => {
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), 1);
+    const [y, m] = getClinicTodayStr().split('-').map(Number);
+    return new Date(y, m - 1, 1);
   });
   const [monthDays, setMonthDays] = useState<DaySummary[]>([]);
   const [loadingMonth, setLoadingMonth] = useState(false);
@@ -95,10 +96,7 @@ export function BookingSection({
   const [error, setError] = useState<string>('');
   const [confirmation, setConfirmation] = useState<BookingConfirmation | null>(null);
 
-  const todayStr = useMemo(() => {
-    const d = new Date();
-    return toDateStr(d.getFullYear(), d.getMonth(), d.getDate());
-  }, []);
+  const todayStr = useMemo(() => getClinicTodayStr(), []);
 
   useEffect(() => {
     if (openRequestKey && openRequestKey > 0) {

@@ -61,6 +61,20 @@ export function formatPriceRange(minPhp: number, maxPhp?: number | null): string
   return formatPhp(minPhp);
 }
 
+export const CLINIC_TIME_ZONE = 'Asia/Manila';
+
+export function getClinicTodayStr(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: CLINIC_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? '00';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
 export function formatTimeLabel(hhmm: string): string {
   const [h, m] = hhmm.split(':').map(Number);
   const suffix = h >= 12 ? 'PM' : 'AM';

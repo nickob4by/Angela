@@ -60,6 +60,34 @@ export function rangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd
   return aStart < bEnd && bStart < aEnd;
 }
 
+export const CLINIC_TIME_ZONE = 'Asia/Manila';
+
+export function getClinicNowParts(now: Date = new Date()): { dateStr: string; minutes: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: CLINIC_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? '00';
+  const year = get('year');
+  const month = get('month');
+  const day = get('day');
+  const rawHour = Number(get('hour'));
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(get('minute'));
+
+  return {
+    dateStr: `${year}-${month}-${day}`,
+    minutes: hour * 60 + minute,
+  };
+}
+
 export async function getSlotsForDate(
   db: Client,
   clinicId: string,
@@ -67,6 +95,11 @@ export async function getSlotsForDate(
   requestedDurationMinutes?: number,
   now: Date = new Date(),
 ): Promise<TimeSlot[]> {
+  const { dateStr: todayStr, minutes: nowMinutes } = getClinicNowParts(now);
+  if (dateStr < todayStr) {
+    return [];
+  }
+
   const dow = dayOfWeekFromDate(dateStr);
 
   const ruleRes = await db.execute({
@@ -94,9 +127,7 @@ export async function getSlotsForDate(
     intervalMin,
   );
 
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const isToday = dateStr === todayStr;
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
   // Blocked dates apply to this specific clinic OR globally (clinic_id IS NULL)
   const blockedRes = await db.execute({
@@ -176,8 +207,7 @@ export async function getMonthAvailability(
   const [year, month] = monthStr.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const monthPrefix = `${year}-${String(month).padStart(2, '0')}-%`;
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const { dateStr: todayStr, minutes: nowMinutes } = getClinicNowParts(now);
 
   // Only 3 DB queries total for the entire month (stays well within Cloudflare Worker subrequest limits)
   const [rulesRes, blockedRes, apptsRes] = await Promise.all([
@@ -285,8 +315,7 @@ export async function getMonthAvailabilityAllClinics(
   const [year, month] = monthStr.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const monthPrefix = `${year}-${String(month).padStart(2, '0')}-%`;
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const { dateStr: todayStr, minutes: nowMinutes } = getClinicNowParts(now);
 
   // Only 3 DB queries total for all active clinics across the entire month
   const [rulesRes, blockedRes, apptsRes] = await Promise.all([

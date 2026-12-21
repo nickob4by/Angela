@@ -13,7 +13,12 @@ import {
   setAdminPassword,
   verifyAdminPassword,
 } from './auth.js';
-import { getMonthAvailability, getMonthAvailabilityAllClinics, getSlotsForDate } from './availability.js';
+import {
+  getClinicNowParts,
+  getMonthAvailability,
+  getMonthAvailabilityAllClinics,
+  getSlotsForDate,
+} from './availability.js';
 import { seedDefaultClinicRules } from './seed.js';
 import { isSafeProofKey, type ProofStorage } from './storage.js';
 
@@ -944,7 +949,7 @@ export function createApp({ db, storage, adminPassword }: AppDeps): Hono {
     const appointmentIds = listRes.rows.map((r) => String(r.id));
     const itemsByAppt = await loadAppointmentServicesMap(db, appointmentIds);
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getClinicNowParts().dateStr;
     const scopeWhere = scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
     const countRes = await db.execute({
       sql: `SELECT

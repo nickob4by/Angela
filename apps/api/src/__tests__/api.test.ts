@@ -18,6 +18,22 @@ async function setup() {
   return { app, db, dir };
 }
 
+function getNextMondayStr(): string {
+  const now = new Date();
+  // Always pick a Monday at least 7 days ahead in UTC so tests never depend on current time-of-day
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 7));
+  const diffToMon = (8 - d.getUTCDay()) % 7;
+  d.setUTCDate(d.getUTCDate() + diffToMon);
+  return d.toISOString().slice(0, 10);
+}
+
+const TEST_MONDAY = getNextMondayStr();
+const TEST_TUESDAY = (() => {
+  const [y, m, d] = TEST_MONDAY.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+})();
+const TEST_MONTH = TEST_MONDAY.slice(0, 7);
+
 function makeBookingForm(overrides: Record<string, string | File> = {}): FormData {
   const form = new FormData();
   const defaults: Record<string, string | File> = {
@@ -26,7 +42,7 @@ function makeBookingForm(overrides: Record<string, string | File> = {}): FormDat
     patientName: 'Maria Cruz',
     patientEmail: 'maria@example.com',
     patientPhone: '09171234567',
-    appointmentDate: '2026-12-21', // Monday (Downtown is open Mon/Wed/Fri)
+    appointmentDate: TEST_MONDAY, // Upcoming Monday (Downtown is open Mon/Wed/Fri)
     startTime: '10:00',
     paymentReference: 'GCASH-123456',
     paymentProof: new File([new Uint8Array([137, 80, 78, 71])], 'receipt.png', { type: 'image/png' }),
@@ -77,7 +93,7 @@ describe('Dental Appointment API', () => {
       expect(lookupData.appointment.paymentProofKey).toBeUndefined();
 
       // Slot shows pending immediately
-      const availRes = await app.request('/api/availability?clinicId=clinic-downtown&date=2026-12-21');
+      const availRes = await app.request(`/api/availability?clinicId=clinic-downtown&date=${TEST_MONDAY}`);
       const availData = await availRes.json();
       const slot10 = availData.slots.find((s: { time: string }) => s.time === '10:00');
       expect(slot10.status).toBe('pending');
@@ -127,7 +143,7 @@ describe('Dental Appointment API', () => {
       });
       expect(rejectRes.status).toBe(200);
 
-      const reAvailRes = await app.request('/api/availability?clinicId=clinic-downtown&date=2026-12-21');
+      const reAvailRes = await app.request(`/api/availability?clinicId=clinic-downtown&date=${TEST_MONDAY}`);
       const reAvailData = await reAvailRes.json();
       expect(reAvailData.slots.find((s: { time: string }) => s.time === '10:00').status).toBe('open');
     } finally {
@@ -259,7 +275,7 @@ describe('Dental Appointment API', () => {
 
       // Availability for 15-min service shows 09:45 open, 10:00-10:45 pending, 11:00 open
       const availRes = await app.request(
-        '/api/availability?clinicId=clinic-downtown&date=2026-12-21&serviceId=srv-quick',
+        `/api/availability?clinicId=clinic-downtown&date=${TEST_MONDAY}&serviceId=srv-quick`,
       );
       const { slots } = await availRes.json();
       const statusOf = (t: string) => slots.find((s: { time: string }) => s.time === t)?.status;
@@ -443,11 +459,11 @@ describe('Dental Appointment API', () => {
       expect(listData.appointments[0].depositPhp).toBe(300);
 
       // Date-first all-clinics month availability returns clinicIds per day
-      const monthRes = await app.request('/api/availability/month?month=2026-12');
+      const monthRes = await app.request(`/api/availability/month?month=${TEST_MONTH}`);
       expect(monthRes.status).toBe(200);
       const monthData = await monthRes.json();
-      const mon21 = monthData.days.find((d: { date: string }) => d.date === '2026-12-21');
-      const tue22 = monthData.days.find((d: { date: string }) => d.date === '2026-12-22');
+      const mon21 = monthData.days.find((d: { date: string }) => d.date === TEST_MONDAY);
+      const tue22 = monthData.days.find((d: { date: string }) => d.date === TEST_TUESDAY);
       expect(mon21.clinicIds).toContain('clinic-downtown');
       expect(mon21.clinicIds).not.toContain('clinic-north');
       expect(tue22.clinicIds).toContain('clinic-north');
@@ -469,7 +485,7 @@ describe('Dental Appointment API', () => {
 
       // Combined availability: Consultation (30m) + Oral Prophylaxis (45m) = 75m
       const availRes = await app.request(
-        '/api/availability?clinicId=clinic-downtown&date=2026-12-21&serviceIds=srv-gen-consultation,srv-gen-prophylaxis',
+        `/api/availability?clinicId=clinic-downtown&date=${TEST_MONDAY}&serviceIds=srv-gen-consultation,srv-gen-prophylaxis`,
       );
       expect(availRes.status).toBe(200);
       const availData = await availRes.json();
@@ -536,7 +552,7 @@ describe('Dental Appointment API', () => {
       expect(overlapRes.status).toBe(409);
 
       const nextSlotRes = await app.request(
-        '/api/availability?clinicId=clinic-downtown&date=2026-12-21&serviceId=srv-gen-consultation',
+        `/api/availability?clinicId=clinic-downtown&date=${TEST_MONDAY}&serviceId=srv-gen-consultation`,
       );
       const nextSlots = (await nextSlotRes.json()).slots;
       expect(nextSlots.find((s: { time: string }) => s.time === '12:00').status).toBe('pending');

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Calendar, Check, Clock, Copy, Eye, MapPin, Phone, X } from 'lucide-react';
-import { CLINIC_BRAND, formatPhp, formatPriceRange, formatTimeLabel } from '../../config/clinic';
+import { CLINIC_BRAND, formatPhp, formatPriceRange, formatTimeLabel, getClinicTodayStr } from '../../config/clinic';
 import type {
   AdminAppointment,
   AppointmentCounts,
@@ -67,7 +67,7 @@ export function AppointmentsPanel({
   const [dateMode, setDateMode] = useState<'day' | 'month'>(() => (monthFilter ? 'month' : 'day'));
 
   const activeDateLabel = formatCompactDateFilter(dateFilter, monthFilter);
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getClinicTodayStr();
 
   function toggleDatePicker() {
     if (!showDatePicker) {

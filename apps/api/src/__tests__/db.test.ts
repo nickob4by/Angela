@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createDb } from '../db.js';
 import { initSchema } from '../schema.js';
 import { seedDefaults } from '../seed.js';
+import { getClinicNowParts, getSlotsForDate } from '../availability.js';
 import { createLocalProofStorage, isSafeProofKey } from '../storage.js';
 
 describe('database schema & cross-clinic slot lock', () => {
@@ -123,5 +124,35 @@ describe('proof storage adapter', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Asia/Manila timezone & past-slot filtering', () => {
+  it('converts UTC instants to Asia/Manila date and minutes', () => {
+    // 2026-12-21T06:29:00Z = 2026-12-21 14:29 Asia/Manila (UTC+8)
+    const afternoon = getClinicNowParts(new Date('2026-12-21T06:29:00Z'));
+    expect(afternoon.dateStr).toBe('2026-12-21');
+    expect(afternoon.minutes).toBe(14 * 60 + 29);
+
+    // 2026-12-20T16:00:00Z = 2026-12-21 00:00 Asia/Manila (checks hour=24 normalization)
+    const midnight = getClinicNowParts(new Date('2026-12-20T16:00:00Z'));
+    expect(midnight.dateStr).toBe('2026-12-21');
+    expect(midnight.minutes).toBe(0);
+  });
+
+  it('hides passed time slots for today in Asia/Manila and returns empty for past dates', async () => {
+    const db = createDb(':memory:');
+    await initSchema(db);
+    await seedDefaults(db);
+
+    const nowUtc = new Date('2026-12-21T06:29:00Z'); // 2:29 PM Manila on Monday
+    const slots = await getSlotsForDate(db, 'clinic-downtown', '2026-12-21', 30, nowUtc);
+    expect(slots.length).toBeGreaterThan(0);
+    expect(slots[0].time).toBe('14:30');
+    expect(slots.some((s) => s.time === '09:00')).toBe(false);
+    expect(slots.some((s) => s.time === '14:15')).toBe(false);
+
+    const pastSlots = await getSlotsForDate(db, 'clinic-downtown', '2026-12-20', 30, nowUtc);
+    expect(pastSlots).toEqual([]);
   });
 });

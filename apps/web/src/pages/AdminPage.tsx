@@ -18,7 +18,7 @@ import { DashboardPanel } from '../components/admin/DashboardPanel';
 import { SchedulePanel } from '../components/admin/SchedulePanel';
 import { ServicesPanel } from '../components/admin/ServicesPanel';
 import { SettingsPanel } from '../components/admin/SettingsPanel';
-import { CLINIC_BRAND } from '../config/clinic';
+import { CLINIC_BRAND, getClinicTodayStr } from '../config/clinic';
 import { api } from '../lib/api';
 import type {
   AdminAppointment,
@@ -54,7 +54,7 @@ export function AdminPage() {
   const [dateFilter, setDateFilter] = useState('');
   const [monthFilter, setMonthFilter] = useState('');
 
-  const todayDate = new Date().toISOString().slice(0, 10);
+  const todayDate = getClinicTodayStr();
 
   useEffect(() => {
     api
