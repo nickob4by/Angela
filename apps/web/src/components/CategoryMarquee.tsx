@@ -265,7 +265,7 @@ export function CategoryMarquee({
         onClick={() => handlePillClick('All')}
         className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition select-none ${
           activeCategory === 'All'
-            ? 'bg-[#1a1621] text-white shadow-sm'
+            ? 'bg-[#6b3fa0] text-white shadow-sm'
             : 'border border-[#dfd6ec] bg-white text-[#524861] hover:border-[#b99ae0] hover:bg-[#f7f2fc]'
         }`}
       >

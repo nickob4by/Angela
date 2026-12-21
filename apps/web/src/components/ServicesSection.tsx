@@ -143,7 +143,7 @@ export function ServicesSection({
       list.push(s);
       map.set(cat, list);
     }
-    return Array.from(map.entries());
+    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
   }, [filteredServices]);
 
   return (
