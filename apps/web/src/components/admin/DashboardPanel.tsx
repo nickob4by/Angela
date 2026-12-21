@@ -152,7 +152,9 @@ export function DashboardPanel({
                         {appt.patientName}
                       </p>
                       <p className="mt-0.5 text-xs text-[#603890]">
-                        {appt.serviceName} · {formatPhp(appt.depositPhp)}
+                        {appt.serviceName}
+                        {appt.durationMinutes ? ` (${appt.durationMinutes} min)` : ''} ·{' '}
+                        {formatPhp(appt.depositPhp)}
                       </p>
                       <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[#756c82]">
                         <MapPin className="h-3 w-3 text-[#7c4fb8]" />
@@ -233,7 +235,8 @@ export function DashboardPanel({
                       </span>
                     </div>
                     <p className="mt-0.5 truncate text-xs text-[#595066]">
-                      {appt.serviceName} · {appt.clinicName}
+                      {appt.serviceName}
+                      {appt.durationMinutes ? ` (${appt.durationMinutes} min)` : ''} · {appt.clinicName}
                     </p>
                   </div>
                   <span

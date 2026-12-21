@@ -402,14 +402,14 @@ describe('Dental Appointment API', () => {
       });
       expect(unavailRes.status).toBe(400);
 
-      // Booking prophylaxis at Downtown snapshots the 1800 / 600 override
+      // Booking prophylaxis at Downtown snapshots the 1800 price and flat 300 deposit
       const bookRes = await app.request('/api/appointments', {
         method: 'POST',
         body: makeBookingForm({ serviceId: 'srv-gen-prophylaxis', startTime: '10:00' }),
       });
       expect(bookRes.status).toBe(201);
       const bookData = await bookRes.json();
-      expect(bookData.appointment.depositPhp).toBe(600);
+      expect(bookData.appointment.depositPhp).toBe(300);
 
       // Changing Downtown price later must NOT rewrite existing appointment snapshot
       await app.request('/api/admin/clinics/clinic-downtown/services', {
@@ -440,7 +440,7 @@ describe('Dental Appointment API', () => {
       });
       const listData = await listRes.json();
       expect(listData.appointments[0].pricePhp).toBe(1800);
-      expect(listData.appointments[0].depositPhp).toBe(600);
+      expect(listData.appointments[0].depositPhp).toBe(300);
 
       // Date-first all-clinics month availability returns clinicIds per day
       const monthRes = await app.request('/api/availability/month?month=2026-12');
@@ -452,6 +452,142 @@ describe('Dental Appointment API', () => {
       expect(mon21.clinicIds).not.toContain('clinic-north');
       expect(tue22.clinicIds).toContain('clinic-north');
       expect(tue22.clinicIds).not.toContain('clinic-downtown');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports multi-service appointments with combined duration, flat deposit, max-5 cap, and soft-delete safety', async () => {
+    const { app, dir } = await setup();
+    try {
+      // Public settings expose default flat deposit (300) and cap (5)
+      const settingsRes = await app.request('/api/settings');
+      expect(settingsRes.status).toBe(200);
+      const settings = await settingsRes.json();
+      expect(settings.bookingDepositPhp).toBe(300);
+      expect(settings.maxServicesPerAppointment).toBe(5);
+
+      // Combined availability: Consultation (30m) + Oral Prophylaxis (45m) = 75m
+      const availRes = await app.request(
+        '/api/availability?clinicId=clinic-downtown&date=2026-12-21&serviceIds=srv-gen-consultation,srv-gen-prophylaxis',
+      );
+      expect(availRes.status).toBe(200);
+      const availData = await availRes.json();
+      expect(availData.totalDurationMinutes).toBe(75);
+      // 16:00 + 75m exceeds 17:00 closing time so must be omitted
+      expect(availData.slots.some((s: { time: string }) => s.time === '16:00')).toBe(false);
+      // 15:45 + 75m = 17:00 fits exactly
+      expect(availData.slots.some((s: { time: string }) => s.time === '15:45')).toBe(true);
+
+      // Reject > 5 services
+      const tooManyRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({
+          serviceIds: JSON.stringify([
+            'srv-gen-consultation',
+            'srv-gen-prophylaxis',
+            'srv-gen-fluoride',
+            'srv-resto-sealant',
+            'srv-xray-periapical',
+            'srv-xray-panoramic',
+          ]),
+        }),
+      });
+      expect(tooManyRes.status).toBe(400);
+
+      // Reject pairing a non-bookable add-on with a main service
+      const addonPairRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({
+          serviceIds: JSON.stringify(['srv-gen-consultation', 'srv-dent-metal-clasp']),
+        }),
+      });
+      expect(addonPairRes.status).toBe(400);
+
+      // Book Consultation (30m, 500) + Oral Prophylaxis (45m, 1000) + Extraction Complicated (60m, 1500-3000)
+      // Total = 135m, price 3000-4500, flat deposit 300
+      const multiRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({
+          startTime: '10:00',
+          serviceIds: JSON.stringify([
+            'srv-gen-consultation',
+            'srv-gen-prophylaxis',
+            'srv-gen-extraction-complicated',
+          ]),
+        }),
+      });
+      expect(multiRes.status).toBe(201);
+      const multiData = await multiRes.json();
+      expect(multiData.appointment.services.length).toBe(3);
+      expect(multiData.appointment.durationMinutes).toBe(135);
+      expect(multiData.appointment.pricePhp).toBe(3000);
+      expect(multiData.appointment.priceMaxPhp).toBe(4500);
+      expect(multiData.appointment.depositPhp).toBe(300);
+      expect(multiData.appointment.serviceName).toBe(
+        'Consultation, Oral Prophylaxis, Extraction (Complicated)',
+      );
+
+      // 12:00 overlaps 10:00-12:15 -> 409 Conflict; 12:15 is open
+      const overlapRes = await app.request('/api/appointments', {
+        method: 'POST',
+        body: makeBookingForm({ serviceId: 'srv-gen-consultation', startTime: '12:00' }),
+      });
+      expect(overlapRes.status).toBe(409);
+
+      const nextSlotRes = await app.request(
+        '/api/availability?clinicId=clinic-downtown&date=2026-12-21&serviceId=srv-gen-consultation',
+      );
+      const nextSlots = (await nextSlotRes.json()).slots;
+      expect(nextSlots.find((s: { time: string }) => s.time === '12:00').status).toBe('pending');
+      expect(nextSlots.find((s: { time: string }) => s.time === '12:15').status).toBe('open');
+
+      // Public lookup returns itemized services & duration
+      const lookupRes = await app.request(
+        `/api/appointments/lookup?ref=${multiData.appointment.referenceCode}`,
+      );
+      expect(lookupRes.status).toBe(200);
+      const lookupData = await lookupRes.json();
+      expect(lookupData.appointment.services.length).toBe(3);
+      expect(lookupData.appointment.durationMinutes).toBe(135);
+
+      // Admin login: update flat deposit setting & verify secondary service soft-deletes cleanly
+      const loginRes = await app.request('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'secret-password' }),
+      });
+      const { token } = await loginRes.json();
+
+      const updateSettingsRes = await app.request('/api/admin/settings', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ bookingDepositPhp: 500 }),
+      });
+      expect(updateSettingsRes.status).toBe(200);
+      const updatedSettings = await (await app.request('/api/settings')).json();
+      expect(updatedSettings.bookingDepositPhp).toBe(500);
+
+      // Existing appointment snapshot retains flat deposit 300 even after setting changes to 500
+      const adminList = await (
+        await app.request('/api/admin/appointments', {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).json();
+      expect(adminList.appointments[0].depositPhp).toBe(300);
+      expect(adminList.appointments[0].services.length).toBe(3);
+
+      // Deleting secondary service referenced only in appointment_services must soft-deactivate
+      const delRes = await app.request('/api/admin/services/srv-gen-prophylaxis', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(delRes.status).toBe(200);
+      const delData = await delRes.json();
+      expect(delData.deactivated).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

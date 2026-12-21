@@ -75,10 +75,24 @@ const SCHEMA_STATEMENTS = [
     payment_proof_key TEXT NOT NULL,
     payment_reference TEXT NOT NULL DEFAULT '',
     price_php INTEGER,
+    price_max_php INTEGER,
     deposit_php INTEGER,
     duration_minutes INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS appointment_services (
+    appointment_id TEXT NOT NULL REFERENCES appointments(id) ON DELETE CASCADE,
+    service_id TEXT NOT NULL REFERENCES services(id),
+    service_name TEXT NOT NULL,
+    price_php INTEGER NOT NULL DEFAULT 0,
+    price_max_php INTEGER,
+    price_unit TEXT NOT NULL DEFAULT '',
+    remarks TEXT NOT NULL DEFAULT '',
+    deposit_php INTEGER NOT NULL DEFAULT 0,
+    duration_minutes INTEGER NOT NULL DEFAULT 30,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (appointment_id, service_id)
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_active_slot
     ON appointments(appointment_date, start_time)
@@ -143,7 +157,25 @@ export async function initSchema(db: Client): Promise<void> {
 
   await ensureColumns(db, 'appointments', [
     { name: 'price_php', sql: 'ALTER TABLE appointments ADD COLUMN price_php INTEGER' },
+    { name: 'price_max_php', sql: 'ALTER TABLE appointments ADD COLUMN price_max_php INTEGER' },
     { name: 'deposit_php', sql: 'ALTER TABLE appointments ADD COLUMN deposit_php INTEGER' },
     { name: 'duration_minutes', sql: 'ALTER TABLE appointments ADD COLUMN duration_minutes INTEGER' },
   ]);
+
+  // Backfill legacy single-service appointments into appointment_services idempotently
+  await db.execute(`
+    INSERT OR IGNORE INTO appointment_services (
+      appointment_id, service_id, service_name, price_php, deposit_php, duration_minutes, sort_order
+    )
+    SELECT a.id, a.service_id, s.name,
+           COALESCE(a.price_php, s.price_php, 0),
+           COALESCE(a.deposit_php, s.deposit_php, 0),
+           COALESCE(a.duration_minutes, s.duration_minutes, 60),
+           0
+    FROM appointments a
+    JOIN services s ON s.id = a.service_id
+    WHERE NOT EXISTS (
+      SELECT 1 FROM appointment_services x WHERE x.appointment_id = a.id
+    )
+  `);
 }

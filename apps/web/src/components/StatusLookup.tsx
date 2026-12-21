@@ -24,6 +24,8 @@ export function StatusLookup() {
     clinicName: string;
     clinicAddress: string;
     serviceName: string;
+    services?: Array<{ serviceId: string; serviceName: string; durationMinutes: number }>;
+    durationMinutes?: number;
     depositPhp: number;
   } | null>(null);
 
@@ -83,7 +85,7 @@ export function StatusLookup() {
 
       {result && meta && (
         <div className="mt-4 flex flex-col gap-2 rounded-2xl border border-[#e6def2] bg-[#faf7fc] p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-sm font-bold text-[#4e2a79]">
                 {result.referenceCode}
@@ -92,10 +94,27 @@ export function StatusLookup() {
                 {meta.label}
               </span>
             </div>
-            <p className="flex items-center gap-1.5 text-xs font-medium text-[#3f354e]">
-              <CalendarCheck2 className="h-3.5 w-3.5 text-[#7c4fb8]" />
-              {result.appointmentDate} · {formatTimeLabel(result.startTime)} · {result.serviceName}
+            <p className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-[#3f354e]">
+              <CalendarCheck2 className="h-3.5 w-3.5 shrink-0 text-[#7c4fb8]" />
+              <span>
+                {result.appointmentDate} · {formatTimeLabel(result.startTime)}
+                {result.durationMinutes ? ` (${result.durationMinutes} min)` : ''}
+              </span>
             </p>
+            {result.services && result.services.length > 0 ? (
+              <div className="flex flex-wrap gap-1">
+                {result.services.map((s) => (
+                  <span
+                    key={s.serviceId}
+                    className="rounded-full bg-[#efe7f9] px-2 py-0.5 text-[11px] font-medium text-[#4e2a79]"
+                  >
+                    {s.serviceName}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-[#3f354e]">{result.serviceName}</p>
+            )}
             <p className="flex items-center gap-1.5 text-xs text-[#655d73]">
               <MapPin className="h-3.5 w-3.5 text-[#7c4fb8]" />
               {result.clinicName} · Deposit {formatPhp(result.depositPhp)}

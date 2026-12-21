@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Calendar, Check, Copy, Eye, MapPin, Phone, X } from 'lucide-react';
-import { CLINIC_BRAND, formatPhp, formatTimeLabel } from '../../config/clinic';
+import { Calendar, Check, Clock, Copy, Eye, MapPin, Phone, X } from 'lucide-react';
+import { CLINIC_BRAND, formatPhp, formatPriceRange, formatTimeLabel } from '../../config/clinic';
 import type {
   AdminAppointment,
   AppointmentCounts,
@@ -290,9 +290,32 @@ export function AppointmentsPanel({
                   <p className="text-sm font-semibold text-[#1a1621]">
                     {appt.appointmentDate} · {formatTimeLabel(appt.startTime)}
                   </p>
-                  <p className="text-xs text-[#603890]">{appt.serviceName}</p>
+                  <p className="text-xs text-[#603890]">
+                    {appt.durationMinutes ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3 w-3" /> {appt.durationMinutes} min total
+                      </span>
+                    ) : (
+                      appt.serviceName
+                    )}
+                  </p>
                 </div>
               </div>
+
+              {appt.services && appt.services.length > 0 ? (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {appt.services.map((item) => (
+                    <span
+                      key={item.serviceId}
+                      className="rounded-full bg-[#f3ecfb] px-2.5 py-0.5 text-[11px] font-medium text-[#482770]"
+                    >
+                      {item.serviceName} ({item.durationMinutes}m · {formatPriceRange(item.pricePhp, item.priceMaxPhp)})
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2 text-xs font-medium text-[#603890]">{appt.serviceName}</p>
+              )}
 
               <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-[#595066]">
                 <span className="inline-flex items-center gap-1">
@@ -306,6 +329,7 @@ export function AppointmentsPanel({
                   <Phone className="h-3.5 w-3.5 text-[#7c4fb8]" />
                   {appt.patientPhone}
                 </a>
+                <span>Est. Total: {formatPriceRange(appt.pricePhp, appt.priceMaxPhp)}</span>
                 <span>Deposit: {formatPhp(appt.depositPhp)}</span>
                 {appt.paymentReference && <span>Ref: {appt.paymentReference}</span>}
               </div>

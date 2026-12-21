@@ -16,6 +16,7 @@ import {
 import {
   DAY_NAMES,
   formatPhp,
+  formatPriceRange,
   formatTimeLabel,
   summarizeOpenDays,
 } from '../config/clinic';
@@ -49,18 +50,25 @@ export function BookingSection({
   services,
   selectedServiceId,
   onSelectService,
+  bookingDepositPhp = 300,
+  maxServicesPerAppointment = 5,
   openRequestKey,
 }: {
   clinics: Clinic[];
   services: Service[];
   selectedServiceId: string;
   onSelectService: (id: string) => void;
+  bookingDepositPhp?: number;
+  maxServicesPerAppointment?: number;
   openRequestKey?: number;
 }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   const [selectedClinicId, setSelectedClinicId] = useState<string>('');
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>(() =>
+    selectedServiceId ? [selectedServiceId] : [],
+  );
   const [clinicServices, setClinicServices] = useState<Service[]>([]);
   const [loadingClinicServices, setLoadingClinicServices] = useState(false);
   const [viewMonth, setViewMonth] = useState<Date>(() => {
@@ -97,9 +105,12 @@ export function BookingSection({
       setConfirmation(null);
       setStep(1);
       setError('');
+      if (selectedServiceId) {
+        setSelectedServiceIds([selectedServiceId]);
+      }
       setModalOpen(true);
     }
-  }, [openRequestKey]);
+  }, [openRequestKey, selectedServiceId]);
 
   const dayMap = useMemo(() => {
     const m = new Map<string, DaySummary>();
@@ -159,20 +170,55 @@ export function BookingSection({
     };
   }, [selectedClinicId]);
 
-  // Keep selectedServiceId valid for the active clinic's offered services
+  // Keep selectedServiceIds valid for the active clinic's offered bookable services
   useEffect(() => {
     if (clinicServices.length === 0) return;
-    if (!clinicServices.some((s) => s.id === selectedServiceId)) {
-      onSelectService(clinicServices[0].id);
-    }
-  }, [clinicServices, selectedServiceId, onSelectService]);
+    const validSet = new Set(clinicServices.map((s) => s.id));
+    setSelectedServiceIds((prev) => {
+      const kept = prev.filter((id) => validSet.has(id));
+      if (kept.length > 0) return kept.length === prev.length ? prev : kept;
+      const fallback = clinicServices[0].id;
+      onSelectService(fallback);
+      return [fallback];
+    });
+  }, [clinicServices, onSelectService]);
 
   const activeServices = selectedClinicId
     ? clinicServices
     : services.filter((s) => s.isBookable !== false);
 
-  const selectedService =
-    activeServices.find((s) => s.id === selectedServiceId) ?? activeServices[0] ?? null;
+  const selectedServices = useMemo(
+    () =>
+      selectedServiceIds
+        .map((id) => activeServices.find((s) => s.id === id))
+        .filter((s): s is Service => Boolean(s)),
+    [activeServices, selectedServiceIds],
+  );
+
+  const totalDurationMinutes = useMemo(
+    () => selectedServices.reduce((sum, s) => sum + s.durationMinutes, 0),
+    [selectedServices],
+  );
+  const totalPriceMin = useMemo(
+    () => selectedServices.reduce((sum, s) => sum + s.pricePhp, 0),
+    [selectedServices],
+  );
+  const hasPriceRange = useMemo(
+    () =>
+      selectedServices.some(
+        (s) => s.priceMaxPhp !== null && s.priceMaxPhp !== undefined && s.priceMaxPhp > s.pricePhp,
+      ),
+    [selectedServices],
+  );
+  const totalPriceMax = useMemo(
+    () =>
+      hasPriceRange
+        ? selectedServices.reduce((sum, s) => sum + (s.priceMaxPhp ?? s.pricePhp), 0)
+        : null,
+    [selectedServices, hasPriceRange],
+  );
+  const selectedService = selectedServices[0] ?? activeServices[0] ?? null;
+  const serviceIdsKey = selectedServices.map((s) => s.id).join(',');
 
   const monthStr = toMonthStr(viewMonth);
 
@@ -201,11 +247,11 @@ export function BookingSection({
     }
   }, [monthDays, selectedDate, todayStr]);
 
-  const loadSlots = useCallback(async (clinicId: string, date: string, serviceId?: string) => {
+  const loadSlots = useCallback(async (clinicId: string, date: string, serviceIds?: string[]) => {
     if (!clinicId || !date) return;
     setLoadingSlots(true);
     try {
-      const res = await api.getAvailability(clinicId, date, serviceId);
+      const res = await api.getAvailability(clinicId, date, serviceIds);
       setSlots(res.slots);
     } catch {
       setSlots([]);
@@ -216,11 +262,17 @@ export function BookingSection({
 
   useEffect(() => {
     if (selectedClinicId && selectedDate) {
-      loadSlots(selectedClinicId, selectedDate, selectedService?.id);
+      const ids = serviceIdsKey ? serviceIdsKey.split(',') : undefined;
+      loadSlots(selectedClinicId, selectedDate, ids);
     } else {
       setSlots([]);
     }
-  }, [selectedClinicId, selectedDate, selectedService?.id, loadSlots]);
+  }, [selectedClinicId, selectedDate, serviceIdsKey, loadSlots]);
+
+  const selectedTimeSlot = selectedTime ? slots.find((s) => s.time === selectedTime) : undefined;
+  const selectedTimeConflict = Boolean(
+    step === 3 && selectedTime && !loadingSlots && (!selectedTimeSlot || selectedTimeSlot.status !== 'open'),
+  );
 
   useEffect(() => {
     return () => {
@@ -284,12 +336,37 @@ export function BookingSection({
     setProofPreview(URL.createObjectURL(file));
   }
 
+  function handleToggleService(serviceId: string, resetTime = false) {
+    setSelectedServiceIds((prev) => {
+      if (prev.includes(serviceId)) {
+        if (prev.length <= 1) return prev; // keep at least one selected
+        const next = prev.filter((id) => id !== serviceId);
+        if (next[0]) onSelectService(next[0]);
+        return next;
+      }
+      if (prev.length >= maxServicesPerAppointment) return prev;
+      const next = [...prev, serviceId];
+      if (next.length === 1) onSelectService(next[0]);
+      return next;
+    });
+    if (resetTime) {
+      setSelectedTime('');
+    }
+    setError('');
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError('');
 
-    if (!selectedClinicId || !selectedService || !selectedDate || !selectedTime) {
+    if (!selectedClinicId || selectedServices.length === 0 || !selectedDate || !selectedTime) {
       setError('Please complete all booking steps first.');
+      return;
+    }
+    if (selectedTimeConflict) {
+      setError(
+        `Your chosen time (${formatTimeLabel(selectedTime)}) doesn't fit ${totalDurationMinutes} min. Please pick another time slot.`,
+      );
       return;
     }
     if (!proofFile) {
@@ -297,9 +374,11 @@ export function BookingSection({
       return;
     }
 
+    const idsToSubmit = selectedServices.map((s) => s.id);
     const form = new FormData();
     form.append('clinicId', selectedClinicId);
-    form.append('serviceId', selectedService.id);
+    form.append('serviceId', idsToSubmit[0]);
+    form.append('serviceIds', JSON.stringify(idsToSubmit));
     form.append('patientName', patientName.trim());
     form.append('patientEmail', patientEmail.trim());
     form.append('patientPhone', patientPhone.trim());
@@ -313,13 +392,13 @@ export function BookingSection({
     try {
       const res = await api.createAppointment(form);
       setConfirmation(res.appointment);
-      await Promise.all([loadMonth(), loadSlots(selectedClinicId, selectedDate, selectedService?.id)]);
+      await Promise.all([loadMonth(), loadSlots(selectedClinicId, selectedDate, idsToSubmit)]);
     } catch (err: unknown) {
       const e2 = err as Error & { status?: number };
       setError(e2.message || 'Could not submit booking.');
       if (e2.status === 409) {
         setSelectedTime('');
-        await Promise.all([loadSlots(selectedClinicId, selectedDate, selectedService?.id), loadMonth()]);
+        await Promise.all([loadSlots(selectedClinicId, selectedDate, idsToSubmit), loadMonth()]);
         setStep(2);
       }
     } finally {
@@ -788,7 +867,7 @@ export function BookingSection({
                           htmlFor="modal-service-select"
                           className="block text-xs font-semibold text-[#4f475b]"
                         >
-                          Treatment / Service at {selectedClinic?.name}
+                          Treatment / Service(s) at {selectedClinic?.name} (up to {maxServicesPerAppointment})
                         </label>
                         {loadingClinicServices ? (
                           <div className="mt-1.5 flex min-h-[48px] items-center gap-2 rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3.5 text-xs text-[#655d73]">
@@ -804,27 +883,30 @@ export function BookingSection({
                             <ServicePicker
                               id="modal-service-select"
                               services={activeServices}
-                              selectedService={selectedService}
-                              onSelect={(serviceId) => {
-                                onSelectService(serviceId);
-                                setSelectedTime('');
-                              }}
+                              selectedServiceIds={selectedServiceIds}
+                              maxSelected={maxServicesPerAppointment}
+                              onToggleService={(sid) => handleToggleService(sid, true)}
                             />
                           </div>
-                        )}
-                        {selectedService?.remarks && (
-                          <p className="mt-1.5 text-[11px] font-medium text-[#603890]">
-                            Clinic note: {selectedService.remarks}
-                          </p>
                         )}
                       </div>
 
                       <div>
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[#4f475b]">
-                          <CalendarDays className="h-3.5 w-3.5 text-[#7c4fb8]" />
-                          <span>
-                            {selectedDate ? `Tap a time for ${selectedDate}` : 'Select an open day'}
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-semibold text-[#4f475b]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <CalendarDays className="h-3.5 w-3.5 text-[#7c4fb8]" />
+                            <span>
+                              {selectedDate ? `Tap a time for ${selectedDate}` : 'Select an open day'}
+                            </span>
                           </span>
+                          {selectedServices.length > 0 && (
+                            <span className="text-[11px] font-medium text-[#6b3fa0]">
+                              Fits {totalDurationMinutes} min
+                              {selectedServices.length > 1
+                                ? ` (${selectedServices.length} services)`
+                                : ''}
+                            </span>
+                          )}
                         </div>
 
                         {loadingSlots ? (
@@ -842,7 +924,7 @@ export function BookingSection({
                                 <button
                                   key={slot.time}
                                   type="button"
-                                  disabled={!isOpen || !selectedService}
+                                  disabled={!isOpen || selectedServices.length === 0}
                                   onClick={() => {
                                     setSelectedTime(slot.time);
                                     setError('');
@@ -870,7 +952,7 @@ export function BookingSection({
                           </div>
                         ) : (
                           <p className="mt-3 rounded-xl bg-[#faf7fc] p-4 text-center text-xs text-[#766d84]">
-                            No open time slots for this service duration on {selectedDate}.
+                            No open time slots fit {totalDurationMinutes} min on {selectedDate}. Try removing a service or choosing another day.
                           </p>
                         )}
                       </div>
@@ -907,30 +989,75 @@ export function BookingSection({
                           </p>
                           <div className="mt-2">
                             <p className="mb-1 text-[11px] font-semibold text-[#55446b]">
-                              Service (tap to change)
+                              Services (add or remove up to {maxServicesPerAppointment})
                             </p>
                             <ServicePicker
                               services={activeServices}
-                              selectedService={selectedService}
-                              onSelect={onSelectService}
+                              selectedServiceIds={selectedServiceIds}
+                              maxSelected={maxServicesPerAppointment}
+                              onToggleService={(sid) => handleToggleService(sid, false)}
                             />
                           </div>
+
+                          {selectedTimeConflict && (
+                            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                              <span className="flex items-start gap-1.5">
+                                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                                <span>
+                                  {formatTimeLabel(selectedTime)} doesn&apos;t have enough open time for{' '}
+                                  <strong>{totalDurationMinutes} min</strong>.
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setStep(2)}
+                                className="shrink-0 rounded-full bg-amber-600 px-3 py-1 text-[10px] font-bold text-white hover:bg-amber-700"
+                              >
+                                Change Time
+                              </button>
+                            </div>
+                          )}
+
+                          {selectedServices.length > 0 && (
+                            <div className="mt-2.5 space-y-1.5 rounded-xl bg-white/85 p-3 ring-1 ring-[#e2d7f0]">
+                              {selectedServices.map((s) => (
+                                <div key={s.id} className="flex items-start justify-between gap-2 text-[11px]">
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-[#1c1824]">{s.name}</p>
+                                    {(s.priceUnit || s.remarks) && (
+                                      <p className="text-[10px] text-[#6a607a]">
+                                        {[s.priceUnit, s.remarks].filter(Boolean).join(' · ')}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="shrink-0 text-right">
+                                    <p className="font-semibold text-[#482770]">
+                                      {formatPriceRange(s.pricePhp, s.priceMaxPhp)}
+                                    </p>
+                                    <p className="text-[10px] text-[#7c728a]">{s.durationMinutes} min</p>
+                                  </div>
+                                </div>
+                              ))}
+                              <div className="flex items-center justify-between border-t border-[#e8dff4] pt-2 text-[11px] font-bold text-[#1c1824]">
+                                <span>Est. Total ({totalDurationMinutes} min)</span>
+                                <span className="text-[#6b3fa0]">
+                                  {formatPriceRange(totalPriceMin, totalPriceMax)}
+                                </span>
+                              </div>
+                            </div>
+                          )}
                         </div>
 
                         <div className="border-t border-[#e1d5f3] pt-3">
                           <p className="font-semibold text-[#1c1824]">
-                            Deposit Due:{' '}
-                            {selectedService
-                              ? selectedService.depositPhp > 0
-                                ? formatPhp(selectedService.depositPhp)
-                                : 'To be confirmed by clinic'
-                              : '—'}
+                            Flat Reservation Deposit:{' '}
+                            {bookingDepositPhp > 0
+                              ? formatPhp(bookingDepositPhp)
+                              : 'To be confirmed by clinic'}
                           </p>
-                          {selectedService?.remarks && (
-                            <p className="mt-0.5 text-[11px] font-medium text-[#603890]">
-                              Clinic note: {selectedService.remarks}
-                            </p>
-                          )}
+                          <p className="mt-0.5 text-[10px] text-[#655d73]">
+                            Paid once per appointment regardless of the number of selected services.
+                          </p>
 
                           {selectedClinic?.qrCodeKey ? (
                             <div className="mt-2.5 flex flex-col items-center gap-2.5 rounded-2xl bg-white p-3.5 text-center ring-1 ring-[#e2d7f0] sm:flex-row sm:text-left">
@@ -1105,7 +1232,7 @@ export function BookingSection({
                         </button>
                         <button
                           type="submit"
-                          disabled={submitting}
+                          disabled={submitting || selectedTimeConflict}
                           className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-[#6b3fa0] px-5 text-sm font-bold text-white shadow-md shadow-[#6b3fa0]/20 transition hover:bg-[#5c348c] disabled:opacity-60"
                         >
                           {submitting ? (

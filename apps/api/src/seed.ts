@@ -105,4 +105,9 @@ export async function seedDefaults(db: Client): Promise<void> {
       }
     }
   }
+
+  await db.execute({
+    sql: `INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES ('booking_deposit_php', '300', datetime('now'))`,
+    args: [],
+  });
 }

@@ -1,6 +1,6 @@
 import { motion } from 'motion/react';
-import { CalendarCheck2, CheckCircle2, MapPin, RotateCcw } from 'lucide-react';
-import { formatPhp, formatTimeLabel } from '../config/clinic';
+import { CalendarCheck2, CheckCircle2, Clock, MapPin, RotateCcw } from 'lucide-react';
+import { formatPhp, formatPriceRange, formatTimeLabel } from '../config/clinic';
 import type { BookingConfirmation } from '../types';
 
 export function BookingSuccess({
@@ -10,6 +10,8 @@ export function BookingSuccess({
   confirmation: BookingConfirmation;
   onBookAnother: () => void;
 }) {
+  const items = confirmation.services && confirmation.services.length > 0 ? confirmation.services : null;
+
   return (
     <motion.div
       initial={{ opacity: 0, scale: 0.97, y: 12 }}
@@ -38,7 +40,7 @@ export function BookingSuccess({
             {confirmation.referenceCode}
           </span>
         </div>
-        <div className="mt-3 space-y-2.5 text-[#2d2638]">
+        <div className="mt-3 space-y-3 text-[#2d2638]">
           <div className="flex items-start gap-2.5">
             <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#7c4fb8]" />
             <div>
@@ -48,15 +50,45 @@ export function BookingSuccess({
           </div>
           <div className="flex items-start gap-2.5">
             <CalendarCheck2 className="mt-0.5 h-4 w-4 shrink-0 text-[#7c4fb8]" />
-            <div>
+            <div className="min-w-0 flex-1">
               <p className="font-semibold">
                 {confirmation.appointmentDate} · {formatTimeLabel(confirmation.startTime)}
               </p>
-              <p className="text-xs text-[#6c637a]">
-                {confirmation.serviceName} · Deposit {formatPhp(confirmation.depositPhp)}
-              </p>
+              {confirmation.durationMinutes ? (
+                <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[#6c637a]">
+                  <Clock className="h-3 w-3 text-[#7c4fb8]" />
+                  {confirmation.durationMinutes} min estimated total
+                </p>
+              ) : null}
             </div>
           </div>
+
+          {items ? (
+            <div className="space-y-1.5 rounded-xl border border-[#e8e0f2] bg-white p-3 text-xs">
+              <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#6b3fa0]">
+                Booked Treatments ({items.length})
+              </p>
+              {items.map((item) => (
+                <div key={item.serviceId} className="flex items-start justify-between gap-2">
+                  <span className="text-[#1c1824]">
+                    {item.serviceName}{' '}
+                    <span className="text-[11px] text-[#7c728a]">({item.durationMinutes}m)</span>
+                  </span>
+                  <span className="shrink-0 font-semibold text-[#482770]">
+                    {formatPriceRange(item.pricePhp, item.priceMaxPhp)}
+                  </span>
+                </div>
+              ))}
+              <div className="flex items-center justify-between border-t border-[#ece5f5] pt-2 font-semibold text-[#1c1824]">
+                <span>Reservation Deposit</span>
+                <span className="text-[#6b3fa0]">{formatPhp(confirmation.depositPhp)}</span>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-[#6c637a]">
+              {confirmation.serviceName} · Deposit {formatPhp(confirmation.depositPhp)}
+            </p>
+          )}
         </div>
       </div>
 

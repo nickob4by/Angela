@@ -8,7 +8,7 @@ import { seedDefaults } from '../seed.js';
 import { createLocalProofStorage, isSafeProofKey } from '../storage.js';
 
 describe('database schema & cross-clinic slot lock', () => {
-  it('creates all 9 tables and seeds multi-clinic defaults with Dr. Dental Care Center pricelist', async () => {
+  it('creates all 10 tables and seeds multi-clinic defaults with Dr. Dental Care Center pricelist', async () => {
     const db = createDb(':memory:');
     await initSchema(db);
     await seedDefaults(db);
@@ -21,6 +21,7 @@ describe('database schema & cross-clinic slot lock', () => {
       'admin_sessions',
       'app_blobs',
       'app_settings',
+      'appointment_services',
       'appointments',
       'availability_rules',
       'blocked_dates',
@@ -28,6 +29,11 @@ describe('database schema & cross-clinic slot lock', () => {
       'clinics',
       'services',
     ]);
+
+    const depositSetting = await db.execute(
+      `SELECT value FROM app_settings WHERE key = 'booking_deposit_php'`,
+    );
+    expect(String(depositSetting.rows[0]?.value)).toBe('300');
 
     const clinics = await db.execute('SELECT id, name FROM clinics ORDER BY sort_order ASC');
     expect(clinics.rows.length).toBe(2);

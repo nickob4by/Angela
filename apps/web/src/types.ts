@@ -94,6 +94,22 @@ export interface DaySummary {
 
 export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'rejected' | 'cancelled';
 
+export interface AppointmentServiceItem {
+  serviceId: string;
+  serviceName: string;
+  pricePhp: number;
+  priceMaxPhp: number | null;
+  priceUnit: string;
+  remarks: string;
+  depositPhp: number;
+  durationMinutes: number;
+}
+
+export interface AppSettings {
+  bookingDepositPhp: number;
+  maxServicesPerAppointment: number;
+}
+
 export interface AdminAppointment {
   id: string;
   referenceCode: string;
@@ -101,7 +117,10 @@ export interface AdminAppointment {
   clinicName: string;
   serviceId: string;
   serviceName: string;
+  services?: AppointmentServiceItem[];
+  durationMinutes?: number;
   pricePhp: number;
+  priceMaxPhp?: number | null;
   depositPhp: number;
   patientName: string;
   patientEmail: string;
@@ -142,6 +161,10 @@ export interface BookingConfirmation {
   clinicName: string;
   clinicAddress: string;
   serviceName: string;
+  services?: AppointmentServiceItem[];
+  durationMinutes?: number;
+  pricePhp?: number;
+  priceMaxPhp?: number | null;
   depositPhp: number;
   appointmentDate: string;
   startTime: string;

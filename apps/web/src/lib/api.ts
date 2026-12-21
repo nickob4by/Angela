@@ -1,7 +1,9 @@
 import type {
   AdminAppointment,
   AppointmentCounts,
+  AppointmentServiceItem,
   AppointmentStatus,
+  AppSettings,
   AvailabilityRule,
   BlockedDate,
   BookingConfirmation,
@@ -50,6 +52,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getSettings: () => fetchJson<AppSettings>('/api/settings'),
   getClinics: () => fetchJson<{ clinics: Clinic[] }>('/api/clinics'),
   getServices: (clinicId?: string, opts?: { bookableOnly?: boolean }) => {
     const params = new URLSearchParams();
@@ -58,12 +61,18 @@ export const api = {
     const qs = params.toString();
     return fetchJson<{ services: Service[] }>(qs ? `/api/services?${qs}` : '/api/services');
   },
-  getAvailability: (clinicId: string, date: string, serviceId?: string) =>
-    fetchJson<{ clinicId: string; date: string; slots: TimeSlot[] }>(
-      `/api/availability?clinicId=${encodeURIComponent(clinicId)}&date=${encodeURIComponent(date)}${
-        serviceId ? `&serviceId=${encodeURIComponent(serviceId)}` : ''
-      }`,
-    ),
+  getAvailability: (clinicId: string, date: string, serviceIds?: string[]) => {
+    const params = new URLSearchParams({ clinicId, date });
+    if (serviceIds && serviceIds.length > 0) {
+      params.set('serviceIds', serviceIds.join(','));
+    }
+    return fetchJson<{
+      clinicId: string;
+      date: string;
+      totalDurationMinutes?: number | null;
+      slots: TimeSlot[];
+    }>(`/api/availability?${params.toString()}`);
+  },
   getMonthAvailability: (clinicId: string | null, month: string) =>
     fetchJson<{ clinicId: string; month: string; days: DaySummary[] }>(
       `/api/availability/month?month=${encodeURIComponent(month)}${
@@ -85,6 +94,10 @@ export const api = {
         clinicName: string;
         clinicAddress: string;
         serviceName: string;
+        services?: AppointmentServiceItem[];
+        durationMinutes?: number;
+        pricePhp?: number;
+        priceMaxPhp?: number | null;
         depositPhp: number;
       };
     }>(`/api/appointments/lookup?ref=${encodeURIComponent(ref)}`),
@@ -104,6 +117,13 @@ export const api = {
     setStoredToken(null);
   },
   checkAdmin: () => fetchJson<{ authenticated: boolean }>('/api/admin/me'),
+  getAdminSettings: () => fetchJson<AppSettings>('/api/admin/settings'),
+  updateAdminSettings: (bookingDepositPhp: number) =>
+    fetchJson<{ ok: boolean; bookingDepositPhp: number }>('/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bookingDepositPhp }),
+    }),
   changeAdminPassword: (currentPassword: string, newPassword: string) =>
     fetchJson<{ ok: boolean }>('/api/admin/password', {
       method: 'PUT',

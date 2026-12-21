@@ -14,14 +14,18 @@ import type { Clinic, Service } from '../types';
 export function LandingPage() {
   const [clinics, setClinics] = useState<Clinic[]>([]);
   const [services, setServices] = useState<Service[]>([]);
+  const [bookingDepositPhp, setBookingDepositPhp] = useState(300);
+  const [maxServicesPerAppointment, setMaxServicesPerAppointment] = useState(5);
   const [selectedServiceId, setSelectedServiceId] = useState<string>('');
   const [bookingOpenKey, setBookingOpenKey] = useState(0);
 
   useEffect(() => {
-    Promise.all([api.getClinics(), api.getServices()])
-      .then(([cRes, sRes]) => {
+    Promise.all([api.getClinics(), api.getServices(), api.getSettings()])
+      .then(([cRes, sRes, settings]) => {
         setClinics(cRes.clinics);
         setServices(sRes.services);
+        setBookingDepositPhp(settings.bookingDepositPhp);
+        setMaxServicesPerAppointment(settings.maxServicesPerAppointment);
         if (sRes.services.length > 0) {
           setSelectedServiceId(sRes.services[0].id);
         }
@@ -57,6 +61,8 @@ export function LandingPage() {
           services={services}
           selectedServiceId={selectedServiceId}
           onSelectService={setSelectedServiceId}
+          bookingDepositPhp={bookingDepositPhp}
+          maxServicesPerAppointment={maxServicesPerAppointment}
           openRequestKey={bookingOpenKey}
         />
       </main>
