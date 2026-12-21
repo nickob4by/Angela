@@ -4,6 +4,7 @@ import { ImagePlus, Loader2, MapPin, Pencil, Plus, Sparkles, Trash2, X } from 'l
 import { api } from '../../lib/api';
 import type { Clinic } from '../../types';
 import { ClinicServicesModal } from './ClinicServicesModal';
+import { ConfirmModal } from './ConfirmModal';
 
 const EMPTY_FORM = {
   name: '',
@@ -31,6 +32,10 @@ export function ClinicsPanel({
   const [qrBusy, setQrBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [pricingClinic, setPricingClinic] = useState<Clinic | null>(null);
+  const [pendingDeleteClinic, setPendingDeleteClinic] = useState<Clinic | null>(null);
+  const [confirmQrRemove, setConfirmQrRemove] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const editingClinic = editingId ? clinics.find((c) => c.id === editingId) ?? null : null;
 
@@ -99,11 +104,15 @@ export function ClinicsPanel({
 
   async function handleQrRemove(clinicId: string) {
     setQrBusy(true);
+    setDeleteError('');
     setMessage('');
     try {
       await api.deleteClinicQr(clinicId);
       setMessage('QR code removed.');
+      setConfirmQrRemove(false);
       await onChanged();
+    } catch (err: unknown) {
+      setDeleteError((err as Error).message || 'Could not remove QR code.');
     } finally {
       setQrBusy(false);
     }
@@ -137,9 +146,18 @@ export function ClinicsPanel({
   }
 
   async function handleDelete(id: string) {
-    await api.deleteClinic(id);
-    if (editingId === id) closeModal();
-    await onChanged();
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await api.deleteClinic(id);
+      if (editingId === id) closeModal();
+      setPendingDeleteClinic(null);
+      await onChanged();
+    } catch (err: unknown) {
+      setDeleteError((err as Error).message || 'Could not delete clinic.');
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -212,7 +230,10 @@ export function ClinicsPanel({
               </button>
               <button
                 type="button"
-                onClick={() => handleDelete(clinic.id)}
+                onClick={() => {
+                  setDeleteError('');
+                  setPendingDeleteClinic(clinic);
+                }}
                 className="flex h-10 w-10 items-center justify-center rounded-full border border-rose-200 text-rose-700 hover:bg-rose-50"
                 aria-label="Remove clinic"
               >
@@ -385,7 +406,10 @@ export function ClinicsPanel({
                           <button
                             type="button"
                             disabled={qrBusy}
-                            onClick={() => handleQrRemove(editingClinic.id)}
+                            onClick={() => {
+                              setDeleteError('');
+                              setConfirmQrRemove(true);
+                            }}
                             className="inline-flex min-h-[36px] items-center rounded-full border border-rose-200 px-3 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
                           >
                             {qrBusy ? 'Removing...' : 'Remove'}
@@ -440,6 +464,45 @@ export function ClinicsPanel({
         )}
       </AnimatePresence>
       <ClinicServicesModal clinic={pricingClinic} onClose={() => setPricingClinic(null)} />
+      <ConfirmModal
+        open={Boolean(pendingDeleteClinic)}
+        title="Delete Clinic?"
+        message={
+          pendingDeleteClinic
+            ? `Are you sure you want to delete "${pendingDeleteClinic.name}"? This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete Clinic"
+        busy={deleting}
+        error={deleteError}
+        onConfirm={() => {
+          if (pendingDeleteClinic) void handleDelete(pendingDeleteClinic.id);
+        }}
+        onCancel={() => {
+          setPendingDeleteClinic(null);
+          setDeleteError('');
+        }}
+      />
+      <ConfirmModal
+        open={confirmQrRemove && Boolean(editingClinic)}
+        title="Remove QR Code?"
+        message={
+          editingClinic
+            ? `Are you sure you want to remove the saved payment QR code for "${editingClinic.name}"?`
+            : ''
+        }
+        confirmLabel="Remove QR"
+        busyLabel="Removing..."
+        busy={qrBusy}
+        error={deleteError}
+        onConfirm={() => {
+          if (editingClinic) void handleQrRemove(editingClinic.id);
+        }}
+        onCancel={() => {
+          setConfirmQrRemove(false);
+          setDeleteError('');
+        }}
+      />
     </div>
   );
 }

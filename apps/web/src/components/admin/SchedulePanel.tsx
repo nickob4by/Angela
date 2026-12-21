@@ -4,6 +4,7 @@ import { CalendarOff, Loader2, MapPin, Plus, Save, Trash2, X } from 'lucide-reac
 import { FULL_DAY_NAMES } from '../../config/clinic';
 import { api } from '../../lib/api';
 import type { AvailabilityRule, BlockedDate, Clinic } from '../../types';
+import { ConfirmModal } from './ConfirmModal';
 
 export function SchedulePanel({ clinics }: { clinics: Clinic[] }) {
   const [selectedClinicId, setSelectedClinicId] = useState<string>('');
@@ -20,6 +21,9 @@ export function SchedulePanel({ clinics }: { clinics: Clinic[] }) {
   const [blockStart, setBlockStart] = useState('');
   const [blockEnd, setBlockEnd] = useState('');
   const [addingBlock, setAddingBlock] = useState(false);
+  const [pendingDeleteBlock, setPendingDeleteBlock] = useState<BlockedDate | null>(null);
+  const [deletingBlock, setDeletingBlock] = useState(false);
+  const [deleteBlockError, setDeleteBlockError] = useState('');
 
   useEffect(() => {
     if (!selectedClinicId && clinics.length > 0) {
@@ -97,8 +101,17 @@ export function SchedulePanel({ clinics }: { clinics: Clinic[] }) {
   }
 
   async function handleDeleteBlock(id: string) {
-    await api.deleteBlockedDate(id);
-    await loadBlocked();
+    setDeletingBlock(true);
+    setDeleteBlockError('');
+    try {
+      await api.deleteBlockedDate(id);
+      setPendingDeleteBlock(null);
+      await loadBlocked();
+    } catch (err: unknown) {
+      setDeleteBlockError((err as Error).message || 'Could not remove blocked date.');
+    } finally {
+      setDeletingBlock(false);
+    }
   }
 
   return (
@@ -272,7 +285,10 @@ export function SchedulePanel({ clinics }: { clinics: Clinic[] }) {
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleDeleteBlock(b.id)}
+                  onClick={() => {
+                    setDeleteBlockError('');
+                    setPendingDeleteBlock(b);
+                  }}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-rose-200 text-rose-700 hover:bg-rose-50"
                   aria-label="Remove block"
                 >
@@ -418,6 +434,26 @@ export function SchedulePanel({ clinics }: { clinics: Clinic[] }) {
           </motion.div>
         )}
       </AnimatePresence>
+      <ConfirmModal
+        open={Boolean(pendingDeleteBlock)}
+        title="Remove Blocked Date?"
+        message={
+          pendingDeleteBlock
+            ? `Are you sure you want to remove the block for ${pendingDeleteBlock.date} (${pendingDeleteBlock.clinicName}${pendingDeleteBlock.reason ? ` — ${pendingDeleteBlock.reason}` : ''})?`
+            : ''
+        }
+        confirmLabel="Remove Block"
+        busyLabel="Removing..."
+        busy={deletingBlock}
+        error={deleteBlockError}
+        onConfirm={() => {
+          if (pendingDeleteBlock) void handleDeleteBlock(pendingDeleteBlock.id);
+        }}
+        onCancel={() => {
+          setPendingDeleteBlock(null);
+          setDeleteBlockError('');
+        }}
+      />
     </div>
   );
 }

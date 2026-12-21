@@ -4,6 +4,7 @@ import { Clock, Loader2, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { SERVICE_CATEGORIES } from '../../config/clinic';
 import { api } from '../../lib/api';
 import type { Service } from '../../types';
+import { ConfirmModal } from './ConfirmModal';
 
 const EMPTY_SERVICE = {
   category: 'General',
@@ -34,6 +35,9 @@ export function ServicesPanel({
   const [message, setMessage] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [pendingDeleteService, setPendingDeleteService] = useState<Service | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -132,9 +136,18 @@ export function ServicesPanel({
   }
 
   async function handleDelete(id: string) {
-    await api.deleteService(id);
-    if (editingId === id) closeModal();
-    await onChanged();
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await api.deleteService(id);
+      if (editingId === id) closeModal();
+      setPendingDeleteService(null);
+      await onChanged();
+    } catch (err: unknown) {
+      setDeleteError((err as Error).message || 'Could not delete service.');
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -248,7 +261,10 @@ export function ServicesPanel({
               </button>
               <button
                 type="button"
-                onClick={() => handleDelete(s.id)}
+                onClick={() => {
+                  setDeleteError('');
+                  setPendingDeleteService(s);
+                }}
                 className="flex h-10 w-10 items-center justify-center rounded-full border border-rose-200 text-rose-700 hover:bg-rose-50"
                 aria-label="Remove service"
               >
@@ -447,6 +463,25 @@ export function ServicesPanel({
           </motion.div>
         )}
       </AnimatePresence>
+      <ConfirmModal
+        open={Boolean(pendingDeleteService)}
+        title="Delete Service?"
+        message={
+          pendingDeleteService
+            ? `Are you sure you want to delete "${pendingDeleteService.name}" (${pendingDeleteService.category || 'General'}) from the catalog? This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete Service"
+        busy={deleting}
+        error={deleteError}
+        onConfirm={() => {
+          if (pendingDeleteService) void handleDelete(pendingDeleteService.id);
+        }}
+        onCancel={() => {
+          setPendingDeleteService(null);
+          setDeleteError('');
+        }}
+      />
     </div>
   );
 }
