@@ -40,7 +40,7 @@ function makeBookingForm(overrides: Record<string, string | File> = {}): FormDat
     clinicId: 'clinic-downtown',
     serviceId: 'srv-gen-prophylaxis',
     patientName: 'Maria Cruz',
-    patientEmail: 'maria@example.com',
+    patientEmail: 'Maria Cruz (m.me/mariacruz)',
     patientPhone: '09171234567',
     appointmentDate: TEST_MONDAY, // Upcoming Monday (Downtown is open Mon/Wed/Fri)
     startTime: '10:00',

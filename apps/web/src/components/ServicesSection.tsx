@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { formatPhp, formatPriceRange, SERVICE_CATEGORIES } from '../config/clinic';
 import type { Service } from '../types';
+import { CategoryMarquee } from './CategoryMarquee';
 
 function formatClinicAvailability(service: Service): string {
   const pricing = service.clinicPricing;
@@ -164,52 +165,15 @@ export function ServicesSection({
           </div>
         </motion.div>
 
-        {/* Scrollable Category Pills */}
+        {/* Auto-scrolling Category Pills (manual scroll & drag supported) */}
         {categories.length > 0 && !searchQuery.trim() && (
-          <div className="mb-6 flex gap-2 overflow-x-auto pb-2">
-            {categories.map((cat) => {
-              const active = activeCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setActiveCategory(cat)}
-                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition ${
-                    active
-                      ? 'bg-[#6b3fa0] text-white shadow-sm'
-                      : 'border border-[#dfd6ec] bg-white text-[#524861] hover:border-[#b99ae0] hover:bg-[#f7f2fc]'
-                  }`}
-                >
-                  <span>{cat}</span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                      active ? 'bg-white/20 text-white' : 'bg-[#f1ebf8] text-[#6b3fa0]'
-                    }`}
-                  >
-                    {countsByCategory.get(cat) ?? 0}
-                  </span>
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setActiveCategory('All')}
-              className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition ${
-                activeCategory === 'All'
-                  ? 'bg-[#1a1621] text-white shadow-sm'
-                  : 'border border-[#dfd6ec] bg-white text-[#524861] hover:border-[#b99ae0] hover:bg-[#f7f2fc]'
-              }`}
-            >
-              <span>All</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                  activeCategory === 'All' ? 'bg-white/20 text-white' : 'bg-[#f1ebf8] text-[#6b3fa0]'
-                }`}
-              >
-                {visibleServices.length}
-              </span>
-            </button>
-          </div>
+          <CategoryMarquee
+            categories={categories}
+            activeCategory={activeCategory}
+            countsByCategory={countsByCategory}
+            totalCount={visibleServices.length}
+            onSelect={setActiveCategory}
+          />
         )}
 
         {/* Compact Treatment List */}

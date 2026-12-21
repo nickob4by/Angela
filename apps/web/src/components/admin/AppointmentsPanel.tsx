@@ -329,6 +329,12 @@ export function AppointmentsPanel({
                   <Phone className="h-3.5 w-3.5 text-[#7c4fb8]" />
                   {appt.patientPhone}
                 </a>
+                {appt.patientEmail && (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="font-semibold text-[#482770]">Messenger:</span>
+                    {appt.patientEmail}
+                  </span>
+                )}
                 <span>Est. Total: {formatPriceRange(appt.pricePhp, appt.priceMaxPhp)}</span>
                 <span>Deposit: {formatPhp(appt.depositPhp)}</span>
                 {appt.paymentReference && <span>Ref: {appt.paymentReference}</span>}

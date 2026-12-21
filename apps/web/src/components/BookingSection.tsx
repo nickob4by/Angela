@@ -1126,16 +1126,16 @@ export function BookingSection({
                           />
                         </div>
                         <div>
-                          <label htmlFor="patient-email" className="block text-xs font-semibold text-[#4f475b]">
-                            Email Address *
+                          <label htmlFor="patient-messenger" className="block text-xs font-semibold text-[#4f475b]">
+                            Messenger *
                           </label>
                           <input
-                            id="patient-email"
+                            id="patient-messenger"
                             required
-                            type="email"
+                            type="text"
                             value={patientEmail}
                             onChange={(e) => setPatientEmail(e.target.value)}
-                            placeholder="you@example.com"
+                            placeholder="FB name or m.me/username"
                             className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3 text-sm focus:border-[#6b3fa0] focus:outline-none"
                           />
                         </div>

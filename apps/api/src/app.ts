@@ -62,7 +62,7 @@ const AppointmentFieldsSchema = z.object({
     .min(1, 'Please select at least one service.')
     .max(MAX_SERVICES_PER_APPOINTMENT, `You can book up to ${MAX_SERVICES_PER_APPOINTMENT} services per appointment.`),
   patientName: z.string().trim().min(2).max(120),
-  patientEmail: z.string().trim().email().max(180),
+  patientEmail: z.string().trim().min(2, 'Please enter your Messenger name or link.').max(180),
   patientPhone: z.string().trim().min(7).max(40),
   appointmentDate: z.string().regex(DATE_RE, 'Use YYYY-MM-DD format'),
   startTime: z.string().regex(TIME_RE, 'Use HH:MM format'),
