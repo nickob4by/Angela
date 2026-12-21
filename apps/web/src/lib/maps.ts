@@ -51,9 +51,7 @@ export function getClinicMapLinks(clinic: Pick<Clinic, 'name' | 'address' | 'map
   openUrl: string;
 } {
   const cleanedAddress = cleanAddressForQuery(clinic.address);
-  const fallbackQuery = [clinic.name, cleanedAddress || clinic.address]
-    .filter(Boolean)
-    .join(', ');
+  const fallbackQuery = cleanedAddress || clinic.address || clinic.name;
   const encodedQuery = encodeURIComponent(fallbackQuery);
 
   const safeCustomUrl = clinic.mapUrl ? safeHttpUrl(clinic.mapUrl) : null;

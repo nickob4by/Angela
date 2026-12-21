@@ -349,7 +349,7 @@ export function ClinicsPanel({
                     className="mt-1 min-h-[44px] w-full rounded-xl border border-[#ddd3eb] bg-[#faf7fc] px-3 text-sm focus:border-[#6b3fa0] focus:outline-none"
                   />
                   <p className="mt-1 text-[11px] leading-relaxed text-[#756c82]">
-                    Leave blank to auto-locate from the clinic name and address, or paste a full Google Maps URL to pin the exact spot.
+                    To show the red pin on the embedded map, paste the full Google Maps URL from your browser address bar (containing <code>@lat,lng</code>). Short links (<code>maps.app.goo.gl</code>) work for the button only.
                   </p>
                 </div>
 
