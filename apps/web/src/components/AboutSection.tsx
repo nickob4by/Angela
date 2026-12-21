@@ -327,7 +327,7 @@ export function AboutSection({ clinics }: { clinics: Clinic[] }) {
                   <div className="space-y-2.5 rounded-2xl border border-[#ece5f5] p-4">
                     <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.14em] text-[#6b3fa0]">
                       <Clock className="h-3.5 w-3.5" />
-                      Weekly Schedule
+                      {CLINIC_BRAND.shortName}&apos;s Schedule
                     </p>
                     <div className="divide-y divide-[#f0eaf7]">
                       {orderedRules.map((rule) => (
@@ -351,7 +351,7 @@ export function AboutSection({ clinics }: { clinics: Clinic[] }) {
                           >
                             {rule.isOpen
                               ? `${formatTimeLabel(rule.startTime)} – ${formatTimeLabel(rule.endTime)}`
-                              : 'Closed'}
+                              : 'Not available'}
                           </span>
                         </div>
                       ))}
