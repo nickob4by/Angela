@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Loader2, Search, X } from 'lucide-react';
 import { formatPriceRange, SERVICE_CATEGORIES } from '../../config/clinic';
@@ -28,6 +28,7 @@ export function ClinicServicesModal({
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [offeredOnly, setOfferedOnly] = useState(false);
+  const selectAllRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!clinic) return;
@@ -101,8 +102,33 @@ export function ClinicServicesModal({
     });
   }, [rows, categoryFilter, searchQuery, offeredOnly]);
 
+  const visibleOfferedCount = useMemo(
+    () => filteredRows.filter((r) => r.isAvailable).length,
+    [filteredRows],
+  );
+  const allVisibleOffered =
+    filteredRows.length > 0 && visibleOfferedCount === filteredRows.length;
+  const someVisibleOffered =
+    visibleOfferedCount > 0 && visibleOfferedCount < filteredRows.length;
+  const selectAllDisabled = loading || saving || filteredRows.length === 0;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleOffered;
+    }
+  }, [someVisibleOffered, clinic]);
+
   function updateRow(serviceId: string, patch: Partial<DraftRow>) {
     setRows((prev) => prev.map((r) => (r.serviceId === serviceId ? { ...r, ...patch } : r)));
+  }
+
+  function handleToggleAllVisible() {
+    if (filteredRows.length === 0) return;
+    const nextAvailable = !allVisibleOffered;
+    const visibleIds = new Set(filteredRows.map((r) => r.serviceId));
+    setRows((prev) =>
+      prev.map((r) => (visibleIds.has(r.serviceId) ? { ...r, isAvailable: nextAvailable } : r)),
+    );
   }
 
   function parseOptionalInt(raw: string): number | null {
@@ -197,6 +223,21 @@ export function ClinicServicesModal({
                     className="min-h-[36px] w-full rounded-full border border-[#e2d9ef] bg-[#faf7fc] pr-3 pl-8 text-xs focus:border-[#6b3fa0] focus:outline-none"
                   />
                 </div>
+                <label
+                  className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#e2d9ef] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#4f475b] ${
+                    selectAllDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                  }`}
+                >
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    checked={allVisibleOffered}
+                    disabled={selectAllDisabled}
+                    onChange={handleToggleAllVisible}
+                    className="h-3.5 w-3.5 accent-[#6b3fa0] disabled:cursor-not-allowed"
+                  />
+                  Select all ({filteredRows.length})
+                </label>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#e2d9ef] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#4f475b]">
                   <input
                     type="checkbox"
