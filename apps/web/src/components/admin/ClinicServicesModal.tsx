@@ -114,9 +114,9 @@ export function ClinicServicesModal({
 
   useEffect(() => {
     if (selectAllRef.current) {
-      selectAllRef.current.indeterminate = someVisibleOffered;
+      selectAllRef.current.indeterminate = someVisibleOffered && !selectAllDisabled;
     }
-  }, [someVisibleOffered, clinic]);
+  }, [someVisibleOffered, selectAllDisabled, clinic]);
 
   function updateRow(serviceId: string, patch: Partial<DraftRow>) {
     setRows((prev) => prev.map((r) => (r.serviceId === serviceId ? { ...r, ...patch } : r)));
